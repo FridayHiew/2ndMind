@@ -1,0 +1,6 @@
+{
+  "name": "KnowledgeBot",
+  "description": "Personal knowledge management workspace with cloud-synced markdown notes, semantic natural-language Q&A with clickable citations, and live Telegram bot integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

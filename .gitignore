@@ -1,0 +1,21 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Environment variables & secrets (keep .env.example)
+.env
+.env.*
+!.env.example
+*.key
+
+# Local runtime databases, uploads & state backups
+data/
+*.db
+*.db-wal
+*.db-shm
+server/persistent_reminders_state.json
+server/persistent_reminders_state.json.tmp
+
+# Logs & OS files
+*.log
+.DS_Store

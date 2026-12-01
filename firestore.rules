@@ -1,0 +1,345 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core security primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function hasValidUserProfile(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    function hasValidChatAfter(userId, chatId) {
+      return existsAfter(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)) &&
+        getAfter(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.ownerId == request.auth.uid;
+    }
+
+    // Entity validation blueprints synchronized with firebase-blueprint.json
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'collections', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'collections', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 254 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.collections is list && data.collections.size() <= 30 &&
+        (data.collections.size() == 0 || (data.collections[0] is string && data.collections[0].size() >= 1 && data.collections[0].size() <= 60)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNote(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'content', 'collection', 'tags', 'pinned', 'wordCount', 'excerpt', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'content', 'collection', 'tags', 'attachments', 'pinned', 'wordCount', 'excerpt', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.content is string && data.content.size() <= 120000 &&
+        data.collection is string && data.collection.size() >= 1 && data.collection.size() <= 60 &&
+        data.tags is list && data.tags.size() <= 12 &&
+        (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() >= 1 && data.tags[0].size() <= 40)) &&
+        (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 10 && (data.attachments.size() == 0 || data.attachments[0] is map))) &&
+        data.pinned is bool &&
+        data.wordCount is int && data.wordCount >= 0 && data.wordCount <= 50000 &&
+        data.excerpt is string && data.excerpt.size() <= 320 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatThread(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'scopeCollection', 'strictGrounding', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'scopeCollection', 'strictGrounding', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.scopeCollection is string && data.scopeCollection.size() >= 1 && data.scopeCollection.size() <= 60 &&
+        data.strictGrounding is bool &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 500 &&
+        data.lastMessagePreview is string && data.lastMessagePreview.size() <= 280 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, chatId) {
+      return data.keys().hasAll(['ownerId', 'chatId', 'role', 'content', 'citations', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'chatId', 'role', 'content', 'citations', 'createdAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.chatId) &&
+        data.chatId == chatId &&
+        data.role in ['user', 'assistant'] &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 30000 &&
+        data.citations is list && data.citations.size() <= 10 &&
+        (data.citations.size() == 0 || data.citations[0] is map) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReminder(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'dueDate', 'dueTime', 'recurrence', 'tempState', 'source', 'preNotified', 'snoozeUntil', 'lastAlertedAt', 'autoRetryCount', 'awaitingResponse', 'linkedNoteId', 'linkedNoteTitle', 'createdAtMs', 'completedAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'dueDate', 'dueTime', 'recurrence', 'tempState', 'source', 'preNotified', 'snoozeUntil', 'lastAlertedAt', 'autoRetryCount', 'awaitingResponse', 'linkedNoteId', 'linkedNoteTitle', 'createdAtMs', 'completedAtMs', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+        data.dueDate is string && data.dueDate.size() == 10 &&
+        data.dueTime is string && data.dueTime.size() <= 10 &&
+        data.recurrence in ['none', 'daily', 'weekly', 'monthly'] &&
+        data.tempState in ['pending', 'completed'] &&
+        data.source in ['telegram', 'web'] &&
+        data.preNotified is bool &&
+        data.snoozeUntil is int && data.snoozeUntil >= 0 &&
+        data.lastAlertedAt is int && data.lastAlertedAt >= 0 &&
+        data.autoRetryCount is int && data.autoRetryCount >= 0 && data.autoRetryCount <= 10 &&
+        data.awaitingResponse is bool &&
+        data.linkedNoteId is string && data.linkedNoteId.size() <= 128 &&
+        data.linkedNoteTitle is string && data.linkedNoteTitle.size() <= 200 &&
+        data.createdAtMs is int && data.createdAtMs >= 0 &&
+        data.completedAtMs is int && data.completedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReminderConfig(data) {
+      return data.keys().hasAll(['ownerId', 'todayDigestTimes', 'tomorrowDigestTime', 'scheduleUpdatedAtMs', 'telegramChatId', 'telegramUsername', 'telegramFirstName', 'telegramLinkedAtMs', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'todayDigestTimes', 'tomorrowDigestTime', 'scheduleUpdatedAtMs', 'telegramChatId', 'telegramUsername', 'telegramFirstName', 'telegramLinkedAtMs', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == request.auth.uid &&
+        data.todayDigestTimes is list && data.todayDigestTimes.size() >= 1 && data.todayDigestTimes.size() <= 6 &&
+        (data.todayDigestTimes[0] is string && data.todayDigestTimes[0].size() == 5) &&
+        data.tomorrowDigestTime is string && data.tomorrowDigestTime.size() == 5 &&
+        data.scheduleUpdatedAtMs is int && data.scheduleUpdatedAtMs >= 0 &&
+        data.telegramChatId is string && data.telegramChatId.size() <= 64 &&
+        data.telegramUsername is string && data.telegramUsername.size() <= 64 &&
+        data.telegramFirstName is string && data.telegramFirstName.size() <= 120 &&
+        data.telegramLinkedAtMs is int && data.telegramLinkedAtMs >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Private user profiles (PII strictly owner-only)
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['collections', 'updatedAt'])
+        );
+      allow delete: if false;
+
+      // User-owned markdown notes
+      match /notes/{noteId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(noteId) &&
+          existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(noteId) &&
+          isValidNote(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(noteId) &&
+          isValidNote(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'collection', 'tags', 'wordCount', 'excerpt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'collection', 'tags', 'attachments', 'wordCount', 'excerpt', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['attachments', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['collection', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(noteId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidUserProfile(userId);
+      }
+
+      // User-owned Q&A chat threads
+      match /chats/{chatId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(chatId) &&
+          existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(chatId) &&
+          isValidChatThread(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(chatId) &&
+          isValidChatThread(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['scopeCollection', 'strictGrounding', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['messageCount', 'lastMessagePreview', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messageCount', 'lastMessagePreview', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(chatId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidUserProfile(userId);
+
+        // Append-only messages inside a Q&A thread
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) &&
+            isValidId(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            existing().ownerId == request.auth.uid &&
+            existing().chatId == chatId;
+          allow list: if isOwner(userId) &&
+            isValidId(userId) &&
+            isValidId(chatId) &&
+            existing().ownerId == request.auth.uid &&
+            existing().chatId == chatId;
+          allow create: if isOwner(userId) &&
+            isValidId(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            isValidChatMessage(incoming(), chatId) &&
+            incoming().createdAt == request.time &&
+            hasValidChatAfter(userId, chatId);
+          allow update: if false;
+          allow delete: if isOwner(userId) &&
+            isValidId(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            existing().ownerId == request.auth.uid;
+        }
+      }
+
+      // User-owned Smart Reminders synchronized with Telegram Bot
+      match /reminders/{reminderId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(reminderId) &&
+          existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(reminderId) &&
+          isValidReminder(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(reminderId) &&
+          isValidReminder(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'dueDate', 'dueTime', 'recurrence', 'tempState', 'source', 'preNotified', 'snoozeUntil', 'lastAlertedAt', 'autoRetryCount', 'awaitingResponse', 'linkedNoteId', 'linkedNoteTitle', 'createdAtMs', 'completedAtMs', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['tempState', 'completedAtMs', 'awaitingResponse', 'snoozeUntil', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['snoozeUntil', 'preNotified', 'lastAlertedAt', 'autoRetryCount', 'awaitingResponse', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(reminderId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidUserProfile(userId);
+      }
+
+      // User-owned Daily Reminder Schedule & Paired Telegram Link Backup
+      match /reminderConfig/{configId} {
+        allow get: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          existing().ownerId == request.auth.uid;
+        allow list: if isOwner(userId) &&
+          isValidId(userId) &&
+          existing().ownerId == request.auth.uid;
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          isValidReminderConfig(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId);
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          isValidReminderConfig(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          hasValidUserProfile(userId) &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['todayDigestTimes', 'tomorrowDigestTime', 'scheduleUpdatedAtMs', 'telegramChatId', 'telegramUsername', 'telegramFirstName', 'telegramLinkedAtMs', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['todayDigestTimes', 'tomorrowDigestTime', 'scheduleUpdatedAtMs', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['telegramChatId', 'telegramUsername', 'telegramFirstName', 'telegramLinkedAtMs', 'updatedAt'])
+          );
+        allow delete: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(configId) &&
+          existing().ownerId == request.auth.uid &&
+          hasValidUserProfile(userId);
+      }
+    }
+  }
+}

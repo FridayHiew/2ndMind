@@ -1,0 +1,435 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile and collection taxonomy for KnowledgeBot.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication user ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified user email address (PII, owner-only)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional profile avatar URL."
+        },
+        "collections": {
+          "type": "array",
+          "description": "Bounded list of up to 30 user-defined note collections."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "displayName", "email", "collections", "createdAt", "updatedAt"]
+    },
+    "Note": {
+      "title": "Note",
+      "description": "Rich markdown knowledge document stored privately under a user account, with optional document/image attachment references (<15MB each).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the note owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Note heading title."
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 120000,
+          "description": "Markdown body text of the note including extracted document/image contents."
+        },
+        "collection": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Collection or notebook name."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 12 short text tags categorizing this note."
+        },
+        "attachments": {
+          "type": "array",
+          "description": "Up to 10 structured file attachment references (image, pdf, word, ppt, text, md) under 15MB each."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the note is pinned to the top of the library."
+        },
+        "wordCount": {
+          "type": "integer",
+          "description": "Total word count (0 to 50000)."
+        },
+        "excerpt": {
+          "type": "string",
+          "maxLength": 320,
+          "description": "Plain-text summary excerpt for list previews."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when note was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when note was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "content",
+        "collection",
+        "tags",
+        "pinned",
+        "wordCount",
+        "excerpt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "Natural-language Q&A session metadata scoped to a user's knowledge library.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the thread owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Thread title derived from the opening question."
+        },
+        "scopeCollection": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Retrieval scope ('all' or a specific collection name)."
+        },
+        "strictGrounding": {
+          "type": "boolean",
+          "description": "When true, answers strictly from stored notes only."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Total messages in this thread (0 to 500)."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "maxLength": 280,
+          "description": "Short preview of the latest question or answer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when thread was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when thread was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "scopeCollection",
+        "strictGrounding",
+        "messageCount",
+        "lastMessagePreview",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single question or cited AI response within a Q&A thread.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the message owner."
+        },
+        "chatId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent ChatThread document ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "description": "Sender role."
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30000,
+          "description": "Markdown text of the user question or assistant answer."
+        },
+        "citations": {
+          "type": "array",
+          "description": "Up to 10 structured source citations referenced in the reply."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when message was written."
+        }
+      },
+      "required": ["ownerId", "chatId", "role", "content", "citations", "createdAt"]
+    },
+    "Reminder": {
+      "title": "Reminder",
+      "description": "Scheduled task and smart reminder synchronized between Firebase Cloud Firestore and Telegram Bot.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the reminder owner."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Task description."
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "description": "Due date in YYYY-MM-DD (Malaysia Time UTC+8)."
+        },
+        "dueTime": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Due time in HH:mm (24h Malaysia Time) or empty string for all-day."
+        },
+        "recurrence": {
+          "type": "string",
+          "enum": ["none", "daily", "weekly", "monthly"],
+          "description": "Recurrence schedule."
+        },
+        "tempState": {
+          "type": "string",
+          "enum": ["pending", "completed"],
+          "description": "Current completion state of the reminder."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["telegram", "web"],
+          "description": "Channel where reminder was created."
+        },
+        "preNotified": {
+          "type": "boolean",
+          "description": "Whether the 5-minute advance alert has been sent."
+        },
+        "snoozeUntil": {
+          "type": "integer",
+          "description": "Epoch ms until snoozed, or 0 if not snoozed."
+        },
+        "lastAlertedAt": {
+          "type": "integer",
+          "description": "Epoch ms of last alarm alert."
+        },
+        "autoRetryCount": {
+          "type": "integer",
+          "description": "Number of 5-minute unanswered auto-retries sent (0 to 10)."
+        },
+        "awaitingResponse": {
+          "type": "boolean",
+          "description": "Whether the reminder is awaiting user response."
+        },
+        "linkedNoteId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "Optional linked note ID in Knowledge Base."
+        },
+        "linkedNoteTitle": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Optional linked note title."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when reminder was created."
+        },
+        "completedAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when completed, or 0 if pending."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when document was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when document was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "dueDate",
+        "dueTime",
+        "recurrence",
+        "tempState",
+        "source",
+        "preNotified",
+        "snoozeUntil",
+        "lastAlertedAt",
+        "autoRetryCount",
+        "awaitingResponse",
+        "linkedNoteId",
+        "linkedNoteTitle",
+        "createdAtMs",
+        "completedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReminderConfig": {
+      "title": "ReminderConfig",
+      "description": "User-owned daily reminder digest schedule (Malaysia Time UTC+8) and paired Telegram chat metadata persisted in Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the configuration owner."
+        },
+        "todayDigestTimes": {
+          "type": "array",
+          "description": "Up to 6 daily digest times in HH:mm format (e.g. ['08:00', '12:00'])."
+        },
+        "tomorrowDigestTime": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 5,
+          "description": "Evening preview time for tomorrow's tasks in HH:mm format (e.g. '22:00')."
+        },
+        "scheduleUpdatedAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when the reminder schedule was last updated."
+        },
+        "telegramChatId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Paired Telegram chat ID (or empty string if unlinked)."
+        },
+        "telegramUsername": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Paired Telegram @username."
+        },
+        "telegramFirstName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Paired Telegram user first name."
+        },
+        "telegramLinkedAtMs": {
+          "type": "integer",
+          "description": "Epoch ms when the Telegram chat was paired (or 0 if unlinked)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when config was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "todayDigestTimes",
+        "tomorrowDigestTime",
+        "scheduleUpdatedAtMs",
+        "telegramChatId",
+        "telegramUsername",
+        "telegramFirstName",
+        "telegramLinkedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and collections list. Owner-only read/write."
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/Note" },
+      "description": "User-owned markdown notes with attachment references."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "User-owned Q&A chat threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Immutable chat messages and source citations belonging to a Q&A thread."
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/Reminder" },
+      "description": "User-owned smart reminders persisted in Cloud Firestore."
+    },
+    "/users/{userId}/reminderConfig/{configId}": {
+      "schema": { "$ref": "#/entities/ReminderConfig" },
+      "description": "User-owned daily reminder schedule and paired Telegram chat backup."
+    }
+  }
+}
