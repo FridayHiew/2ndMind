@@ -134,16 +134,43 @@ export function RemindersWorkspace({
   }, []);
 
   const handleSaveScheduleSettings = async () => {
+    const normalizeHhMm = (raw: string): string | null => {
+      const m = raw.trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!m) return null;
+      const h = Number.parseInt(m[1], 10);
+      const min = Number.parseInt(m[2], 10);
+      if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+      return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+    };
+
+    const rawTodayParts = todayTimesInput
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const parsedTodayTimes: string[] = [];
+    for (const part of rawTodayParts) {
+      const normalized = normalizeHhMm(part);
+      if (!normalized) {
+        onNotify(`今日待办时间格式无效："${part}"，请使用 24 小时制 HH:mm（如 08:00, 12:30）。`);
+        return;
+      }
+      if (!parsedTodayTimes.includes(normalized)) {
+        parsedTodayTimes.push(normalized);
+      }
+    }
+
+    const rawTomorrow = tomorrowTimeInput.trim() || '22:00';
+    const normalizedTomorrow = normalizeHhMm(rawTomorrow);
+    if (!normalizedTomorrow) {
+      onNotify(`明日预告时间格式无效："${rawTomorrow}"，请使用 24 小时制 HH:mm（如 22:00）。`);
+      return;
+    }
+
     setSavingSchedule(true);
     try {
-      const parsedTodayTimes = todayTimesInput
-        .split(/[,，\s]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-
       const res = await updateReminderSettingsApi({
         todayDigestTimes: parsedTodayTimes.length > 0 ? parsedTodayTimes : ['08:00', '12:00'],
-        tomorrowDigestTime: tomorrowTimeInput.trim() || '22:00',
+        tomorrowDigestTime: normalizedTomorrow,
       });
       setSettings(res.settings);
       setTodayTimesInput(res.settings.todayDigestTimes.join(', '));

@@ -2,42 +2,587 @@ import {
   GoogleGenAI,
   Type,
   type Content,
+  type FunctionCall,
   type FunctionDeclaration,
+  type GenerateContentParameters,
   type GenerateContentResponse,
   type Part,
 } from '@google/genai';
+import { getStoredSystemSettings, updateSystemSettings } from './systemSettings.ts';
 
 const isAiStudioPreviewEnv = (process.env.APP_URL || '').includes('.run.app');
 
-export const FREE_TEXT_VISION_MODEL =
+export let FREE_TEXT_VISION_MODEL =
   process.env.GEMINI_MODEL ||
-  (isAiStudioPreviewEnv ? 'gemini-3.1-flash-lite' : 'gemini-2.5-flash');
+  (isAiStudioPreviewEnv ? 'gemini-3.1-flash-lite' : 'gemini-3.8-flash');
 export const FREE_EMBEDDING_MODEL =
   process.env.GEMINI_EMBEDDING_MODEL ||
   (isAiStudioPreviewEnv ? 'gemini-embedding-2' : 'gemini-embedding-001');
 
-let cachedClient: GoogleGenAI | null = null;
+const FALLBACK_TEXT_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+];
 
-function getAiClient(): GoogleGenAI {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+let cachedClient: GoogleGenAI | null = null;
+let cachedGeminiApiKey = '';
+
+function partHasInlineBinary(part: unknown): boolean {
+  if (!part || typeof part !== 'object') return false;
+  const p = part as Record<string, unknown>;
+  if (p.inlineData && typeof p.inlineData === 'object') {
+    const inlineObj = p.inlineData as Record<string, unknown>;
+    if (typeof inlineObj.data === 'string' && inlineObj.data.length > 0) {
+      return true;
+    }
+  }
+  if (p.fileData && typeof p.fileData === 'object') {
+    const fileObj = p.fileData as Record<string, unknown>;
+    if (typeof fileObj.fileUri === 'string' && fileObj.fileUri.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function contentsContainInlineBinary(contents: unknown): boolean {
+  if (!contents || typeof contents === 'string') return false;
+  if (Array.isArray(contents)) {
+    return contents.some((item) => contentsContainInlineBinary(item));
+  }
+  if (typeof contents === 'object') {
+    const obj = contents as Record<string, unknown>;
+    if (partHasInlineBinary(obj)) return true;
+    if (Array.isArray(obj.parts)) {
+      return obj.parts.some((p) => partHasInlineBinary(p));
+    }
+  }
+  return false;
+}
+
+function extractSystemInstructionText(sys: unknown): string {
+  if (!sys) return '';
+  if (typeof sys === 'string') return sys.trim();
+  if (Array.isArray(sys)) {
+    return sys.map((s) => extractSystemInstructionText(s)).filter(Boolean).join('\n');
+  }
+  if (typeof sys === 'object') {
+    const obj = sys as Record<string, unknown>;
+    if (typeof obj.text === 'string') return obj.text.trim();
+    if (Array.isArray(obj.parts)) {
+      return obj.parts
+        .map((p) => (p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string'
+          ? String((p as { text: string }).text).trim()
+          : ''))
+        .filter(Boolean)
+        .join('\n');
+    }
+  }
+  return '';
+}
+
+function convertGeminiSchemaToJsonHint(schema: unknown): string {
+  if (!schema || typeof schema !== 'object') {
+    return '\nIMPORTANT: You MUST respond with ONLY a valid JSON object (no markdown code fences, no extra commentary).';
+  }
+  const obj = schema as Record<string, unknown>;
+  const isArraySchema = String(obj.type || '').toUpperCase().includes('ARRAY');
+  if (isArraySchema) {
+    return `\nIMPORTANT: You MUST respond with ONLY a valid JSON object of the form {"items": [...]} where "items" matches this array schema (no markdown code fences, no extra commentary):\n${JSON.stringify(
+      schema
+    )}`;
+  }
+  return `\nIMPORTANT: You MUST respond with ONLY a valid JSON object matching this schema (no markdown code fences, no extra commentary):\n${JSON.stringify(
+    schema
+  )}`;
+}
+
+interface OpenAiChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content?: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type: 'function';
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+}
+
+function convertGeminiContentsToOpenAiMessages(
+  contents: GenerateContentParameters['contents'],
+  systemInstruction?: string
+): OpenAiChatMessage[] {
+  const messages: OpenAiChatMessage[] = [];
+  if (systemInstruction && systemInstruction.trim()) {
+    messages.push({ role: 'system', content: systemInstruction.trim() });
+  }
+
+  if (typeof contents === 'string') {
+    messages.push({ role: 'user', content: contents });
+    return messages;
+  }
+
+  const contentList: Content[] = Array.isArray(contents)
+    ? (contents as Content[])
+    : [contents as Content];
+
+  let callCounter = 1;
+  let lastToolCallIdsByName: Record<string, string[]> = {};
+
+  for (const item of contentList) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item === 'string') {
+      messages.push({ role: 'user', content: item });
+      continue;
+    }
+    const role = item.role === 'model' ? 'assistant' : 'user';
+    const parts = Array.isArray(item.parts) ? item.parts : [];
+
+    const textParts: string[] = [];
+    const fnCalls: Array<{ id: string; name: string; args: Record<string, unknown> }> = [];
+    const fnResponses: Array<{ id?: string; name: string; response: unknown }> = [];
+
+    for (const p of parts) {
+      if (!p || typeof p !== 'object') continue;
+      if (typeof p.text === 'string' && p.text.trim()) {
+        textParts.push(p.text);
+      }
+      if (p.functionCall && p.functionCall.name) {
+        const callId = p.functionCall.id || `call_${callCounter++}_${p.functionCall.name}`;
+        fnCalls.push({
+          id: callId,
+          name: p.functionCall.name,
+          args: (p.functionCall.args as Record<string, unknown>) || {},
+        });
+      }
+      if (p.functionResponse && p.functionResponse.name) {
+        fnResponses.push({
+          id: p.functionResponse.id,
+          name: p.functionResponse.name,
+          response: p.functionResponse.response,
+        });
+      }
+    }
+
+    if (fnCalls.length > 0) {
+      lastToolCallIdsByName = {};
+      for (const fc of fnCalls) {
+        if (!lastToolCallIdsByName[fc.name]) lastToolCallIdsByName[fc.name] = [];
+        lastToolCallIdsByName[fc.name].push(fc.id);
+      }
+      messages.push({
+        role: 'assistant',
+        content: textParts.join('\n') || null,
+        tool_calls: fnCalls.map((fc) => ({
+          id: fc.id,
+          type: 'function',
+          function: {
+            name: fc.name,
+            arguments: JSON.stringify(fc.args || {}),
+          },
+        })),
+      });
+    } else if (fnResponses.length > 0) {
+      for (const fr of fnResponses) {
+        const matchedId =
+          fr.id ||
+          (lastToolCallIdsByName[fr.name] && lastToolCallIdsByName[fr.name].shift()) ||
+          `call_resp_${fr.name}`;
+        messages.push({
+          role: 'tool',
+          tool_call_id: matchedId,
+          content: JSON.stringify(fr.response ?? { ok: true }),
+        });
+      }
+    } else if (textParts.length > 0) {
+      messages.push({
+        role,
+        content: textParts.join('\n'),
+      });
+    }
+  }
+
+  return messages;
+}
+
+function convertGeminiTypeToJsonSchemaType(t: unknown): string {
+  const s = String(t || 'STRING').toUpperCase();
+  if (s.includes('OBJECT')) return 'object';
+  if (s.includes('ARRAY')) return 'array';
+  if (s.includes('BOOLEAN')) return 'boolean';
+  if (s.includes('NUMBER') || s.includes('INTEGER')) return 'number';
+  return 'string';
+}
+
+function convertGeminiSchemaToOpenAiParameters(schema: unknown): Record<string, unknown> {
+  if (!schema || typeof schema !== 'object') {
+    return { type: 'object', properties: {} };
+  }
+  const obj = schema as Record<string, unknown>;
+  const type = convertGeminiTypeToJsonSchemaType(obj.type);
+  const result: Record<string, unknown> = { type };
+  if (typeof obj.description === 'string') {
+    result.description = obj.description;
+  }
+  if (obj.properties && typeof obj.properties === 'object') {
+    const props: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj.properties as Record<string, unknown>)) {
+      props[k] = convertGeminiSchemaToOpenAiParameters(v);
+    }
+    result.properties = props;
+  } else if (type === 'object') {
+    result.properties = {};
+  }
+  if (obj.items) {
+    result.items = convertGeminiSchemaToOpenAiParameters(obj.items);
+  }
+  if (Array.isArray(obj.required)) {
+    result.required = obj.required;
+  }
+  return result;
+}
+
+async function callOpenAiCompatibleProvider(
+  params: GenerateContentParameters
+): Promise<GenerateContentResponse> {
+  const settings = getStoredSystemSettings();
+  let baseUrl = 'https://api.deepseek.com/v1';
+  let model = 'deepseek-chat';
+  let apiKey = '';
+
+  if (settings.aiProvider === 'deepseek') {
+    baseUrl = (settings.deepseekBaseUrl || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
+    model = settings.deepseekModel || 'deepseek-chat';
+    apiKey = (settings.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new Error('DeepSeek API Key 尚未配置，请在 Settings 页面填写 DeepSeek API Key。');
+    }
+  } else if (settings.aiProvider === 'local_llm') {
+    baseUrl = (settings.localLlmBaseUrl || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
+    model = settings.localLlmModel || 'qwen2.5:14b';
+    apiKey = (settings.localLlmApiKey || 'ollama').trim();
+  } else {
+    baseUrl = (settings.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    model = settings.openaiModel || 'gpt-4o-mini';
+    apiKey = (settings.openaiApiKey || process.env.OPENAI_API_KEY || '').trim();
+    if (!apiKey) {
+      throw new Error('OpenAI Compatible API Key 尚未配置，请在 Settings 页面填写。');
+    }
+  }
+
+  const rawSys = extractSystemInstructionText(params.config?.systemInstruction);
+  const expectsJson = params.config?.responseMimeType === 'application/json';
+  const jsonHint = expectsJson
+    ? convertGeminiSchemaToJsonHint(params.config?.responseSchema)
+    : '';
+
+  const messages = convertGeminiContentsToOpenAiMessages(
+    params.contents,
+    `${rawSys}${jsonHint}`.trim()
+  );
+
+  const body: Record<string, unknown> = {
+    model,
+    messages,
+    temperature: 0.3,
+  };
+
+  if (expectsJson) {
+    body.response_format = { type: 'json_object' };
+  }
+
+  // Convert Gemini functionDeclarations to OpenAI tools
+  const toolGroups = params.config?.tools as
+    | Array<{ functionDeclarations?: FunctionDeclaration[] }>
+    | undefined;
+  const fnDecls: FunctionDeclaration[] = [];
+  if (Array.isArray(toolGroups)) {
+    for (const tg of toolGroups) {
+      if (Array.isArray(tg?.functionDeclarations)) {
+        fnDecls.push(...tg.functionDeclarations);
+      }
+    }
+  }
+  if (fnDecls.length > 0) {
+    body.tools = fnDecls.map((fd) => ({
+      type: 'function',
+      function: {
+        name: fd.name,
+        description: fd.description || '',
+        parameters: convertGeminiSchemaToOpenAiParameters(fd.parameters),
+      },
+    }));
+  }
+
+  const endpoint = baseUrl.endsWith('/chat/completions')
+    ? baseUrl
+    : `${baseUrl}/chat/completions`;
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const resp = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(90_000),
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    // If local LLM or reasoning model doesn't support response_format or tools, retry gracefully
+    if (resp.status === 400 && (body.response_format || body.tools)) {
+      delete body.response_format;
+      if (errText.toLowerCase().includes('tool') || errText.toLowerCase().includes('function')) {
+        delete body.tools;
+      }
+      const retryResp = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(90_000),
+      });
+      if (retryResp.ok) {
+        const retryData = (await retryResp.json()) as Record<string, unknown>;
+        return buildGeminiResponseFromOpenAi(retryData, expectsJson);
+      }
+    }
     throw new Error(
-      'GEMINI_API_KEY is not configured in .env.'
+      `[${settings.aiProvider} API Error ${resp.status}]: ${errText.slice(0, 300)}`
     );
   }
-  if (!cachedClient) {
-    cachedClient = isAiStudioPreviewEnv
+
+  const data = (await resp.json()) as Record<string, unknown>;
+  return buildGeminiResponseFromOpenAi(data, expectsJson);
+}
+
+function buildGeminiResponseFromOpenAi(
+  data: Record<string, unknown>,
+  expectsJson: boolean
+): GenerateContentResponse {
+  const choices = Array.isArray(data.choices) ? data.choices : [];
+  const firstChoice = (choices[0] || {}) as Record<string, unknown>;
+  const message = (firstChoice.message || {}) as Record<string, unknown>;
+  let text = typeof message.content === 'string' ? message.content.trim() : '';
+
+  // Strip <think>...</think> reasoning tags produced by deepseek-r1 / reasoner / local qwq models
+  if (text.includes('</think>')) {
+    text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  }
+  if (expectsJson) {
+    if (text.startsWith('```')) {
+      text = text
+        .replace(/^```(?:json)?\s*/i, '')
+        .replace(/\s*```$/, '')
+        .trim();
+    } else if (!text.startsWith('{') && !text.startsWith('[')) {
+      const jsonBlockMatch = text.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
+      if (jsonBlockMatch) {
+        text = jsonBlockMatch[1].trim();
+      }
+    }
+  }
+
+  const rawToolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const functionCalls: FunctionCall[] = [];
+  const candidateParts: Part[] = [];
+
+  if (text) {
+    candidateParts.push({ text });
+  }
+
+  for (const tc of rawToolCalls) {
+    if (!tc || typeof tc !== 'object') continue;
+    const tcObj = tc as Record<string, unknown>;
+    const fnObj = (tcObj.function || {}) as Record<string, unknown>;
+    const name = typeof fnObj.name === 'string' ? fnObj.name : '';
+    if (!name) continue;
+    let parsedArgs: Record<string, unknown> = {};
+    if (typeof fnObj.arguments === 'string' && fnObj.arguments.trim()) {
+      try {
+        parsedArgs = JSON.parse(fnObj.arguments) as Record<string, unknown>;
+      } catch {
+        parsedArgs = {};
+      }
+    }
+    const fc: FunctionCall = {
+      id: typeof tcObj.id === 'string' ? tcObj.id : undefined,
+      name,
+      args: parsedArgs,
+    };
+    functionCalls.push(fc);
+    candidateParts.push({ functionCall: fc });
+  }
+
+  return {
+    text,
+    functionCalls: functionCalls.length > 0 ? functionCalls : undefined,
+    candidates: [
+      {
+        content: {
+          role: 'model',
+          parts: candidateParts,
+        },
+      },
+    ],
+  } as unknown as GenerateContentResponse;
+}
+
+function getAiClient(): GoogleGenAI {
+  const settings = getStoredSystemSettings();
+  if (settings.geminiModel && settings.geminiModel !== FREE_TEXT_VISION_MODEL) {
+    FREE_TEXT_VISION_MODEL = settings.geminiModel;
+  }
+
+  const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+
+  if (!cachedClient || cachedGeminiApiKey !== apiKey) {
+    cachedGeminiApiKey = apiKey;
+    const client = isAiStudioPreviewEnv
       ? new GoogleGenAI({
-          apiKey,
+          apiKey: apiKey || 'placeholder-key',
           httpOptions: {
             headers: {
               'User-Agent': 'aistudio-build',
             },
           },
         })
-      : new GoogleGenAI({ apiKey });
+      : new GoogleGenAI({ apiKey: apiKey || 'placeholder-key' });
+
+    const origGenerateContent = client.models.generateContent.bind(client.models);
+    client.models.generateContent = (async (params: Parameters<typeof origGenerateContent>[0]) => {
+      const currentSettings = getStoredSystemSettings();
+      const provider = currentSettings.aiProvider || 'gemini';
+      const isMultimodal = contentsContainInlineBinary(params.contents);
+      const liveKey = (currentSettings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+      const liveHasValidGeminiKey = Boolean(liveKey && liveKey !== 'MY_GEMINI_API_KEY');
+
+      // Route to DeepSeek / Local LLM / OpenAI-compatible when configured (unless multimodal fallback to Gemini applies)
+      if (provider !== 'gemini') {
+        if (isMultimodal) {
+          if (!currentSettings.multimodalFallbackToGemini) {
+            throw new Error(
+              `当前选中的 AI 引擎 (${provider}) 不支持直接识别语音、图片或 PDF。请在 Settings 页面开启「语音/图片自动使用 Gemini 多模态辅助识别」。`
+            );
+          }
+          if (!liveHasValidGeminiKey) {
+            throw new Error(
+              `当前选中的 AI 引擎 (${provider}) 需要 Gemini 辅助识别语音/图片/PDF，请在 Settings 页面配置有效的 GEMINI_API_KEY。`
+            );
+          }
+          console.log(
+            `[AI Router] Using Gemini multimodal fallback for audio/image/PDF extraction while primary provider is "${provider}".`
+          );
+        } else {
+          return await callOpenAiCompatibleProvider(params);
+        }
+      }
+
+      if (!liveHasValidGeminiKey) {
+        throw new Error(
+          'GEMINI_API_KEY 尚未配置，请在 Settings 页面或 .env 文件中设置。'
+        );
+      }
+
+      const targetModel = currentSettings.geminiModel || FREE_TEXT_VISION_MODEL;
+      try {
+        return await origGenerateContent({
+          ...params,
+          model: targetModel,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const isModelNotFound =
+          msg.includes('404') ||
+          msg.includes('NOT_FOUND') ||
+          msg.includes('no longer available') ||
+          msg.includes('not found');
+        if (!isModelNotFound) {
+          throw err;
+        }
+
+        const suggestedMatch = msg.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
+        const suggestedModel = suggestedMatch?.[1];
+        const candidates = Array.from(
+          new Set(
+            [suggestedModel, ...FALLBACK_TEXT_MODELS].filter(
+              (m): m is string => Boolean(m) && m !== targetModel
+            )
+          )
+        );
+
+        let lastErr: unknown = err;
+        for (const candidate of candidates) {
+          try {
+            console.warn(
+              `[Gemini] Model "${targetModel}" returned 404/NOT_FOUND. Auto-switching to "${candidate}"...`
+            );
+            const res = await origGenerateContent({
+              ...params,
+              model: candidate,
+            });
+            FREE_TEXT_VISION_MODEL = candidate;
+            updateSystemSettings({ geminiModel: candidate });
+            console.log(`[Gemini] Successfully switched active model to "${candidate}".`);
+            return res;
+          } catch (fallbackErr) {
+            lastErr = fallbackErr;
+          }
+        }
+        throw lastErr;
+      }
+    }) as typeof client.models.generateContent;
+
+    cachedClient = client;
   }
   return cachedClient;
+}
+
+export function syncActiveGeminiModelFromSettings(): string {
+  const s = getStoredSystemSettings();
+  if (s.geminiModel && s.geminiModel.trim()) {
+    FREE_TEXT_VISION_MODEL = s.geminiModel.trim();
+  }
+  return FREE_TEXT_VISION_MODEL;
+}
+
+export async function testActiveAiConnection(): Promise<{
+  ok: boolean;
+  provider: string;
+  model: string;
+  reply: string;
+  latencyMs: number;
+}> {
+  const start = Date.now();
+  const s = getStoredSystemSettings();
+  syncActiveGeminiModelFromSettings();
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: FREE_TEXT_VISION_MODEL,
+    contents: '请用一句话简短回复：“AI 连接测试成功！”并报出你当前的模型身份。',
+  });
+  const latencyMs = Date.now() - start;
+  const activeModel =
+    s.aiProvider === 'deepseek'
+      ? s.deepseekModel
+      : s.aiProvider === 'local_llm'
+      ? s.localLlmModel
+      : s.aiProvider === 'openai_compatible'
+      ? s.openaiModel
+      : FREE_TEXT_VISION_MODEL;
+
+  return {
+    ok: true,
+    provider: s.aiProvider || 'gemini',
+    model: activeModel,
+    reply: (response.text || '').trim() || 'OK',
+    latencyMs,
+  };
 }
 
 export interface NoteAttachmentRef {
@@ -649,7 +1194,14 @@ function fallbackParseReminder(
       if (h < 12) h += 12;
     } else if (period === '中午' && h < 11) {
       h += 12;
-    } else if (!period && h >= 1 && h <= 6) {
+    } else if (
+      !period &&
+      h >= 1 &&
+      h <= 6 &&
+      !cnTimeMatch[0].includes(':') &&
+      !cnTimeMatch[0].includes('：') &&
+      !cnTimeMatch[2].startsWith('0')
+    ) {
       h += 12;
     }
     if (h >= 0 && h < 24 && m >= 0 && m < 60) {
@@ -987,7 +1539,14 @@ function fallbackParseReminderEdit(
         if (h < 12) h += 12;
       } else if (period === '中午' && h < 11) {
         h += 12;
-      } else if (!period && h >= 1 && h <= 6 && !cnTimeMatch[0].includes(':')) {
+      } else if (
+        !period &&
+        h >= 1 &&
+        h <= 6 &&
+        !cnTimeMatch[0].includes(':') &&
+        !cnTimeMatch[0].includes('：') &&
+        !cnTimeMatch[2].startsWith('0')
+      ) {
         h += 12;
       }
       if (h >= 0 && h < 24 && m >= 0 && m < 60) {
@@ -1158,11 +1717,20 @@ async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
 
 export async function embedTexts(texts: string[]): Promise<number[][]> {
   if (texts.length === 0) return [];
+  const settings = getStoredSystemSettings();
+  const apiKey = (settings.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return texts.map(() => []);
+  }
   const ai = getAiClient();
   const batchSize = 16;
   const allVectors: number[][] = [];
   const candidateModels = Array.from(
-    new Set([FREE_EMBEDDING_MODEL, 'gemini-embedding-001', 'text-embedding-004'])
+    new Set([
+      settings.geminiEmbeddingModel || FREE_EMBEDDING_MODEL,
+      'gemini-embedding-001',
+      'text-embedding-004',
+    ])
   );
 
   for (let i = 0; i < texts.length; i += batchSize) {
@@ -1600,10 +2168,20 @@ export async function generateGroundedAnswer(params: {
     }
   }
 
+  const activeSettings = getStoredSystemSettings();
+  const activeModelName =
+    activeSettings.aiProvider === 'deepseek'
+      ? activeSettings.deepseekModel || 'deepseek-chat'
+      : activeSettings.aiProvider === 'local_llm'
+      ? activeSettings.localLlmModel || 'local-llm'
+      : activeSettings.aiProvider === 'openai_compatible'
+      ? activeSettings.openaiModel || 'gpt-4o-mini'
+      : activeSettings.geminiModel || FREE_TEXT_VISION_MODEL;
+
   return {
     answer,
     usedCitationIndices: Array.from(citedSet).sort((a, b) => a - b),
-    model: FREE_TEXT_VISION_MODEL,
+    model: activeModelName,
   };
 }
 
@@ -1761,7 +2339,14 @@ function parseSingleProjectSegmentDeterministic(
       if (h < 12) h += 12;
     } else if (period === '中午' && h < 11) {
       h += 12;
-    } else if (!period && h >= 1 && h <= 6 && !cnTimeMatch[0].includes(':')) {
+    } else if (
+      !period &&
+      h >= 1 &&
+      h <= 6 &&
+      !cnTimeMatch[0].includes(':') &&
+      !cnTimeMatch[0].includes('：') &&
+      !cnTimeMatch[2].startsWith('0')
+    ) {
       h += 12;
     }
     if (h >= 0 && h < 24 && m >= 0 && m < 60) {
@@ -1919,12 +2504,23 @@ Rules:
       })
     );
 
-    const parsed = JSON.parse((response.text ?? '[]').trim()) as Array<{
+    const rawParsed = JSON.parse((response.text ?? '[]').trim()) as unknown;
+    const parsed: Array<{
       projectName?: string;
       title?: string;
       dueDate?: string;
       dueTime?: string;
-    }>;
+    }> = Array.isArray(rawParsed)
+      ? rawParsed
+      : rawParsed &&
+        typeof rawParsed === 'object' &&
+        Array.isArray((rawParsed as { items?: unknown[] }).items)
+      ? ((rawParsed as { items: Array<Record<string, string>> }).items)
+      : rawParsed &&
+        typeof rawParsed === 'object' &&
+        Array.isArray((rawParsed as { tasks?: unknown[] }).tasks)
+      ? ((rawParsed as { tasks: Array<Record<string, string>> }).tasks)
+      : [];
 
     if (!Array.isArray(parsed) || parsed.length === 0) {
       return deterministic;
@@ -1978,10 +2574,52 @@ export async function parseProjectTaskEditFromText(
 }> {
   const effectiveNowMs =
     typeof _existingProjectsInput === 'number' ? _existingProjectsInput : nowMs;
-  const trimmed = rawEditText.trim();
+  const existingProjectNames = Array.isArray(_existingProjectsInput)
+    ? _existingProjectsInput
+        .map((p) => (typeof p === 'string' ? p.trim() : p.name.trim()))
+        .filter(Boolean)
+    : [];
+  let trimmed = rawEditText.trim();
   if (!trimmed) {
     return {
       projectName: existing.projectName,
+      title: existing.title,
+      dueDate: existing.dueDate,
+      dueTime: existing.dueTime,
+    };
+  }
+
+  // Detect optional project reassignment ("移到 crm", "改到 b2c", "转到 官网", "项目: crm", etc.)
+  let targetProjectName = existing.projectName;
+  const moveMatch = trimmed.match(
+    /(?:^|[\s，,;；])(?:移到|移动到|改到|转到|换到|放到|归入|改为项目|项目\s*[:：])\s*([^\s，,;；:：]+)(.*)$/i
+  );
+  if (moveMatch) {
+    const candidateProj = moveMatch[1].trim().slice(0, 60);
+    if (candidateProj) {
+      const matchedExisting = existingProjectNames.find(
+        (n) => n.toLowerCase() === candidateProj.toLowerCase()
+      );
+      targetProjectName = matchedExisting || candidateProj;
+      const beforeMove = trimmed.slice(0, moveMatch.index ?? 0).trim();
+      const afterMove = (moveMatch[2] || '').trim();
+      trimmed = `${beforeMove} ${afterMove}`.replace(/^[，,;；\s]+|[，,;；\s]+$/g, '').trim();
+    }
+  } else {
+    const prefixProj = existingProjectNames.find((name) => {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`^${escaped}\\s*[:：]\\s*`, 'i').test(trimmed);
+    });
+    if (prefixProj) {
+      targetProjectName = prefixProj;
+      const escaped = prefixProj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      trimmed = trimmed.replace(new RegExp(`^${escaped}\\s*[:：]\\s*`, 'i'), '').trim();
+    }
+  }
+
+  if (!trimmed) {
+    return {
+      projectName: targetProjectName,
       title: existing.title,
       dueDate: existing.dueDate,
       dueTime: existing.dueTime,
@@ -1995,7 +2633,7 @@ export async function parseProjectTaskEditFromText(
     )
   ) {
     return {
-      projectName: existing.projectName,
+      projectName: targetProjectName,
       title: existing.title,
       dueDate: null,
       dueTime: null,
@@ -2026,7 +2664,7 @@ export async function parseProjectTaskEditFromText(
   const finalDueTime = finalDueDate !== null ? singleEdit.dueTime : null;
 
   return {
-    projectName: existing.projectName,
+    projectName: targetProjectName,
     title: singleEdit.title,
     dueDate: finalDueDate,
     dueTime: finalDueTime,
@@ -2041,10 +2679,15 @@ export interface AgentProposalInput {
   actionType:
     | 'create_note'
     | 'update_note'
+    | 'delete_note'
     | 'create_project_task'
+    | 'update_project_task'
     | 'complete_project_task'
+    | 'delete_project_task'
     | 'create_reminder'
-    | 'complete_reminder';
+    | 'update_reminder'
+    | 'complete_reminder'
+    | 'delete_reminder';
   summary: string;
   payload: Record<string, unknown>;
 }
@@ -2065,14 +2708,14 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: 'query_knowledge_notes',
     description:
-      'Search or list notes from the user PostgreSQL knowledge base (indexed_notes). Call this ONLY when the user asks about their saved notes, knowledge base, documents, or wants to discuss existing note content.',
+      'Search or list full note contents from the user PostgreSQL knowledge base (indexed_notes). Call this when you need to read the detailed full text of specific notes or search by keyword/collection.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         query: {
           type: Type.STRING,
           description:
-            'Optional keyword or topic to search for. Leave empty to list recent notes.',
+            'Optional keyword or topic to search for. Leave empty to list recent notes with full content.',
         },
         collection: {
           type: Type.STRING,
@@ -2142,10 +2785,28 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         noteId: {
           type: Type.STRING,
           description:
-            'Optional existing noteId if updating an existing note retrieved via query_knowledge_notes.',
+            'Optional existing noteId if updating an existing note.',
         },
       },
       required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'propose_delete_note',
+    description:
+      'Propose deleting an existing note from the knowledge base. Waits for user consent before deleting.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        noteId: {
+          type: Type.STRING,
+          description: 'Optional exact noteId to delete.',
+        },
+        queryOrTitle: {
+          type: Type.STRING,
+          description: 'Title or keyword of the note to delete.',
+        },
+      },
     },
   },
   {
@@ -2178,9 +2839,55 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'propose_update_project_task',
+    description:
+      'Propose modifying an existing Work Project To-Do task (e.g., changing title, dueDate, or dueTime of #1-1). Waits for user consent.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        taskCode: {
+          type: Type.STRING,
+          description: 'The task display code such as "1-1" or "2-3".',
+        },
+        title: {
+          type: Type.STRING,
+          description: 'Optional new task description.',
+        },
+        dueDate: {
+          type: Type.STRING,
+          description: 'Optional new due date in YYYY-MM-DD format.',
+        },
+        dueTime: {
+          type: Type.STRING,
+          description: 'Optional new 24-hour due time in HH:mm format.',
+        },
+        clearDeadline: {
+          type: Type.BOOLEAN,
+          description: 'Set to true if the user wants to remove the deadline.',
+        },
+      },
+      required: ['taskCode'],
+    },
+  },
+  {
     name: 'propose_complete_project_task',
     description:
       'Propose marking a Work Project To-Do task (e.g., "1-1") as completed in the database. Waits for user consent.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        taskCode: {
+          type: Type.STRING,
+          description: 'The task display code such as "1-1" or "2-3".',
+        },
+      },
+      required: ['taskCode'],
+    },
+  },
+  {
+    name: 'propose_delete_project_task',
+    description:
+      'Propose deleting/removing a Work Project To-Do task (e.g., "1-1") from the database. Waits for user consent.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -2221,6 +2928,33 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
     },
   },
   {
+    name: 'propose_update_reminder',
+    description:
+      'Propose updating an existing personal reminder (title, dueDate, or dueTime). Waits for user consent.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        queryOrNumber: {
+          type: Type.STRING,
+          description: 'Reminder number (e.g. "1") or title keyword of the reminder to update.',
+        },
+        title: {
+          type: Type.STRING,
+          description: 'Optional updated reminder title.',
+        },
+        dueDate: {
+          type: Type.STRING,
+          description: 'Optional updated due date in YYYY-MM-DD format.',
+        },
+        dueTime: {
+          type: Type.STRING,
+          description: 'Optional updated 24-hour time in HH:mm format.',
+        },
+      },
+      required: ['queryOrNumber'],
+    },
+  },
+  {
     name: 'propose_complete_reminder',
     description:
       'Propose marking a personal reminder as completed in the database. Waits for user consent.',
@@ -2235,12 +2969,28 @@ const AGENT_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
       required: ['queryOrNumber'],
     },
   },
+  {
+    name: 'propose_delete_reminder',
+    description:
+      'Propose deleting a personal reminder from the database. Waits for user consent.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        queryOrNumber: {
+          type: Type.STRING,
+          description: 'Task number or title keyword of the reminder to delete.',
+        },
+      },
+      required: ['queryOrNumber'],
+    },
+  },
 ];
 
 export async function runFreeChatAgentTurn(params: {
   userMessage: string;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   existingPendingSummaries: string[];
+  dbSnapshotContext?: string;
   handlers: FreeChatAgentToolHandlers;
 }): Promise<{
   replyText: string;
@@ -2259,231 +3009,412 @@ export async function runFreeChatAgentTurn(params: {
           .join('\n')}\n`
       : '';
 
+  const snapshotBlock = params.dbSnapshotContext
+    ? `\n====================\n【用户实时数据库全景快照 (Live DB Overview & Relevant Notes)】\n${params.dbSnapshotContext}\n====================\n`
+    : '';
+
   const systemInstruction = [
     `你是 KnowledgeBot 的第 4 号全能自由对话 AI 助手 (Agent Bot #4)。`,
     `当前马来西亚时间 (MYT UTC+8): ${myt.dateStr} (${myt.weekdayCn}) ${myt.timeStr}。明天是 ${getTomorrowMalaysiaDate().dateStr}。`,
-    `你的核心原则：`,
-    `1. 自由对话与深度思考：你可以像正常 AI 一样和用户自由聊天、头脑风暴、讨论方案、解答任何问题，不受单一指令限制。`,
-    `2. 按需读取数据库 (On-Demand DB Read)：只有当你需要查看用户的知识库笔记、工作 Project 待办、或个人提醒时，才调用 query_knowledge_notes / query_work_projects / query_personal_reminders 工具去数据库读取真实数据，拿出来后自然地和用户讨论。`,
-    `3. 写入数据库前必须先征得同意 (Consent Before DB Write)：`,
-    `   - 绝对不要在用户刚随口聊一句时就擅自写入数据库。`,
-    `   - 当用户明确表示想把讨论结果存成笔记、加入工作项目待办、或创建个人提醒（或者你与用户讨论成熟后提议保存）时，调用对应的 propose_* 工具（如 propose_save_note、propose_create_project_task、propose_create_reminder）。`,
-    `   - 调用 propose_* 工具只会生成“待确认写入提案”，不会直接改数据库；请告诉用户你已准备好写入内容，请他点击下方的 [✅ 确认存入 DB] 按钮或回复“确认/同意”即可正式落库。`,
+    `你的核心能力与职责：`,
+    `1. 自由对话与深度思考：你可以像正常 AI 一样和用户自由聊天、头脑风暴、分析业务方案、解答任何问题，不受任何死板指令限制。`,
+    `2. 全局掌控用户的数据库：下方【用户实时数据库全景快照】已经为你同步了用户当前所有的工作 Project 待办 (#1-1 等)、个人日程提醒、以及知识库笔记目录与相关语义片段。你可以直接基于快照里的真实数据回答、分析、对比和讨论！如果你还需要查看某篇笔记的完整原文或更多细节，也可以随时调用 query_knowledge_notes / query_work_projects / query_personal_reminders 工具。`,
+    `3. 写入/修改/删除数据库前必须先征得同意 (Consent Before DB Write)：`,
+    `   - 绝对不要在用户刚随口聊一句时就擅自改动数据库。`,
+    `   - 当用户要求新建、修改、完成或删除【知识库笔记】【工作项目待办】【个人日程提醒】，或者你们讨论成熟后用户表示想要保存/落库时，请调用对应的 propose_* 工具（如 propose_save_note、propose_delete_note、propose_create_project_task、propose_update_project_task、propose_complete_project_task、propose_delete_project_task、propose_create_reminder、propose_update_reminder、propose_complete_reminder、propose_delete_reminder）。`,
+    `   - 调用 propose_* 工具会生成“待确认写入提案”并展示确认按钮；请在回复中清晰说明你准备写入/修改的内容，并提醒用户点击下方的 [✅ 确认存入 DB] 按钮或回复“确认/同意”即可正式落库。`,
     pendingContext,
+    snapshotBlock,
   ].join('\n');
 
+  // Build sanitized multi-turn conversation history where adjacent messages of the same role are merged
   const contents: Content[] = [];
-  for (const h of params.history.slice(-16)) {
-    if (!h.content.trim()) continue;
+  const pushTurn = (role: 'user' | 'model', text: string) => {
+    const cleaned = text.trim();
+    if (!cleaned) return;
+    const prev = contents[contents.length - 1];
+    if (prev && prev.role === role && prev.parts && prev.parts.length > 0) {
+      const lastPart = prev.parts[prev.parts.length - 1];
+      if (lastPart && typeof lastPart.text === 'string') {
+        lastPart.text = `${lastPart.text}\n\n${cleaned}`;
+        return;
+      }
+    }
     contents.push({
-      role: h.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: h.content }],
+      role,
+      parts: [{ text: cleaned }],
     });
+  };
+
+  for (const h of params.history.slice(-14)) {
+    pushTurn(h.role === 'assistant' ? 'model' : 'user', h.content);
   }
-  contents.push({
-    role: 'user',
-    parts: [{ text: params.userMessage }],
-  });
+  pushTurn('user', params.userMessage);
+
+  // Ensure the conversation starts with a 'user' turn for Gemini API strictness
+  while (contents.length > 0 && contents[0].role !== 'user') {
+    contents.shift();
+  }
+  if (contents.length === 0) {
+    contents.push({ role: 'user', parts: [{ text: params.userMessage || '你好' }] });
+  }
 
   let finalReplyText = '';
+  const collectedTextChunks: string[] = [];
 
-  for (let round = 0; round < 3; round++) {
-    const response: GenerateContentResponse = await withRetry(() =>
-      ai.models.generateContent({
-        model: FREE_TEXT_VISION_MODEL,
-        contents,
-        config: {
-          systemInstruction,
-          tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }],
-        },
-      })
-    );
+  try {
+    for (let round = 0; round < 4; round++) {
+      const response: GenerateContentResponse = await withRetry(() =>
+        ai.models.generateContent({
+          model: FREE_TEXT_VISION_MODEL,
+          contents,
+          config: {
+            systemInstruction,
+            tools: [{ functionDeclarations: AGENT_FUNCTION_DECLARATIONS }],
+          },
+        })
+      );
 
-    const functionCalls = response.functionCalls;
-    if (!functionCalls || functionCalls.length === 0) {
-      finalReplyText = (response.text || '').trim();
-      break;
-    }
-
-    const candidateContent = response.candidates?.[0]?.content;
-    if (candidateContent) {
-      contents.push(candidateContent);
-    }
-
-    const responseParts: Part[] = [];
-
-    for (const fc of functionCalls) {
-      const name = fc.name || '';
-      const args = (fc.args || {}) as Record<string, unknown>;
-      let toolResult: unknown = { ok: true };
-
-      try {
-        if (name === 'query_knowledge_notes') {
-          dbReadsCount++;
-          toolResult = await params.handlers.onQueryNotes({
-            query: typeof args.query === 'string' ? args.query : undefined,
-            collection: typeof args.collection === 'string' ? args.collection : undefined,
-          });
-        } else if (name === 'query_work_projects') {
-          dbReadsCount++;
-          toolResult = await params.handlers.onQueryWorkProjects({
-            projectName:
-              typeof args.projectName === 'string' ? args.projectName : undefined,
-            includeCompleted: Boolean(args.includeCompleted),
-          });
-        } else if (name === 'query_personal_reminders') {
-          dbReadsCount++;
-          toolResult = await params.handlers.onQueryPersonalReminders({
-            dateFilter:
-              typeof args.dateFilter === 'string' ? args.dateFilter : undefined,
-          });
-        } else if (name === 'propose_save_note') {
-          const title = typeof args.title === 'string' ? args.title.trim() : 'AI 整理笔记';
-          const content = typeof args.content === 'string' ? args.content.trim() : '';
-          const collection =
-            typeof args.collection === 'string' && args.collection.trim()
-              ? args.collection.trim()
-              : 'General';
-          const tags = Array.isArray(args.tags)
-            ? args.tags.map((t) => String(t).trim()).filter(Boolean)
-            : ['agent-note'];
-          const noteId = typeof args.noteId === 'string' ? args.noteId.trim() : '';
-
-          const actionType = noteId ? 'update_note' : 'create_note';
-          const summary = noteId
-            ? `更新笔记《${title}》 [分类: ${collection}]`
-            : `新建笔记《${title}》 [分类: ${collection}] (${content.slice(0, 60)}${
-                content.length > 60 ? '...' : ''
-              })`;
-
-          const queued = await params.handlers.onProposeAction({
-            actionType,
-            summary,
-            payload: { noteId, title, content, collection, tags },
-          });
-          newlyProposed.push(queued);
-          toolResult = {
-            status: 'pending_user_consent',
-            actionId: queued.actionId,
-            summary: queued.summary,
-            message:
-              'Proposal saved to agent_pending_actions table. Inform the user and ask them to confirm before it is written to the database.',
-          };
-        } else if (name === 'propose_create_project_task') {
-          const projectName =
-            typeof args.projectName === 'string' && args.projectName.trim()
-              ? args.projectName.trim()
-              : 'General';
-          const title = typeof args.title === 'string' ? args.title.trim() : '';
-          const dueDate =
-            typeof args.dueDate === 'string' && args.dueDate.trim()
-              ? args.dueDate.trim()
-              : null;
-          const dueTime =
-            typeof args.dueTime === 'string' && args.dueTime.trim()
-              ? args.dueTime.trim()
-              : null;
-          const dlLabel = dueDate ? ` (截止: ${dueDate}${dueTime ? ' ' + dueTime : ''})` : '';
-          const summary = `新增工作项目待办：[${projectName}] ${title}${dlLabel}`;
-
-          const queued = await params.handlers.onProposeAction({
-            actionType: 'create_project_task',
-            summary,
-            payload: { projectName, title, dueDate, dueTime },
-          });
-          newlyProposed.push(queued);
-          toolResult = {
-            status: 'pending_user_consent',
-            actionId: queued.actionId,
-            summary: queued.summary,
-            message:
-              'Proposal saved to agent_pending_actions table. Ask the user to confirm writing to the database.',
-          };
-        } else if (name === 'propose_complete_project_task') {
-          const taskCode = typeof args.taskCode === 'string' ? args.taskCode.trim() : '';
-          const summary = `标记工作项目待办完成：#${taskCode.replace(/^#/, '')}`;
-          const queued = await params.handlers.onProposeAction({
-            actionType: 'complete_project_task',
-            summary,
-            payload: { taskCode },
-          });
-          newlyProposed.push(queued);
-          toolResult = {
-            status: 'pending_user_consent',
-            actionId: queued.actionId,
-            summary: queued.summary,
-          };
-        } else if (name === 'propose_create_reminder') {
-          const title = typeof args.title === 'string' ? args.title.trim() : '';
-          const dueDate =
-            typeof args.dueDate === 'string' && args.dueDate.trim()
-              ? args.dueDate.trim()
-              : myt.dateStr;
-          const dueTime =
-            typeof args.dueTime === 'string' && args.dueTime.trim()
-              ? args.dueTime.trim()
-              : null;
-          const recurrence =
-            typeof args.recurrence === 'string' ? args.recurrence.trim() : 'none';
-          const summary = `新增个人日程提醒：${title} — ${dueDate}${
-            dueTime ? ' ' + dueTime : ' 全天'
-          }`;
-
-          const queued = await params.handlers.onProposeAction({
-            actionType: 'create_reminder',
-            summary,
-            payload: { title, dueDate, dueTime, recurrence },
-          });
-          newlyProposed.push(queued);
-          toolResult = {
-            status: 'pending_user_consent',
-            actionId: queued.actionId,
-            summary: queued.summary,
-            message:
-              'Proposal saved to agent_pending_actions table. Ask the user to confirm writing to the database.',
-          };
-        } else if (name === 'propose_complete_reminder') {
-          const queryOrNumber =
-            typeof args.queryOrNumber === 'string' ? args.queryOrNumber.trim() : '';
-          const summary = `标记个人提醒完成：${queryOrNumber}`;
-          const queued = await params.handlers.onProposeAction({
-            actionType: 'complete_reminder',
-            summary,
-            payload: { queryOrNumber },
-          });
-          newlyProposed.push(queued);
-          toolResult = {
-            status: 'pending_user_consent',
-            actionId: queued.actionId,
-            summary: queued.summary,
-          };
-        }
-      } catch (toolErr) {
-        toolResult = {
-          error: toolErr instanceof Error ? toolErr.message : String(toolErr),
-        };
+      const chunkText = (response.text || '').trim();
+      if (chunkText) {
+        collectedTextChunks.push(chunkText);
       }
 
-      responseParts.push({
-        functionResponse: {
-          id: fc.id,
+      const functionCalls = response.functionCalls;
+      if (!functionCalls || functionCalls.length === 0) {
+        finalReplyText = chunkText || collectedTextChunks.join('\n\n').trim();
+        break;
+      }
+
+      const candidateContent = response.candidates?.[0]?.content;
+      if (candidateContent && candidateContent.parts && candidateContent.parts.length > 0) {
+        contents.push(candidateContent);
+      } else {
+        contents.push({
+          role: 'model',
+          parts: functionCalls.map((fc) => ({ functionCall: fc })),
+        });
+      }
+
+      const responseParts: Part[] = [];
+
+      for (const fc of functionCalls) {
+        const name = fc.name || '';
+        const args = (fc.args || {}) as Record<string, unknown>;
+        let toolResult: unknown = { ok: true };
+
+        try {
+          if (name === 'query_knowledge_notes') {
+            dbReadsCount++;
+            toolResult = await params.handlers.onQueryNotes({
+              query: typeof args.query === 'string' ? args.query : undefined,
+              collection: typeof args.collection === 'string' ? args.collection : undefined,
+            });
+          } else if (name === 'query_work_projects') {
+            dbReadsCount++;
+            toolResult = await params.handlers.onQueryWorkProjects({
+              projectName:
+                typeof args.projectName === 'string' ? args.projectName : undefined,
+              includeCompleted: Boolean(args.includeCompleted),
+            });
+          } else if (name === 'query_personal_reminders') {
+            dbReadsCount++;
+            toolResult = await params.handlers.onQueryPersonalReminders({
+              dateFilter:
+                typeof args.dateFilter === 'string' ? args.dateFilter : undefined,
+            });
+          } else if (name === 'propose_save_note') {
+            const title = typeof args.title === 'string' ? args.title.trim() : 'AI 整理笔记';
+            const content = typeof args.content === 'string' ? args.content.trim() : '';
+            const collection =
+              typeof args.collection === 'string' && args.collection.trim()
+                ? args.collection.trim()
+                : 'General';
+            const tags = Array.isArray(args.tags)
+              ? args.tags.map((t) => String(t).trim()).filter(Boolean)
+              : ['agent-note'];
+            const noteId = typeof args.noteId === 'string' ? args.noteId.trim() : '';
+
+            const actionType = noteId ? 'update_note' : 'create_note';
+            const summary = noteId
+              ? `更新笔记《${title}》 [分类: ${collection}]`
+              : `新建笔记《${title}》 [分类: ${collection}] (${content.slice(0, 60)}${
+                  content.length > 60 ? '...' : ''
+                })`;
+
+            const queued = await params.handlers.onProposeAction({
+              actionType,
+              summary,
+              payload: { noteId, title, content, collection, tags },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+              message:
+                'Proposal saved to agent_pending_actions table. Inform the user clearly and ask them to confirm before it is written to the database.',
+            };
+          } else if (name === 'propose_delete_note') {
+            const noteId = typeof args.noteId === 'string' ? args.noteId.trim() : '';
+            const queryOrTitle =
+              typeof args.queryOrTitle === 'string' ? args.queryOrTitle.trim() : noteId;
+            const summary = `删除知识库笔记：${queryOrTitle || noteId}`;
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'delete_note',
+              summary,
+              payload: { noteId, queryOrTitle },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+            };
+          } else if (name === 'propose_create_project_task') {
+            const projectName =
+              typeof args.projectName === 'string' && args.projectName.trim()
+                ? args.projectName.trim()
+                : 'General';
+            const title = typeof args.title === 'string' ? args.title.trim() : '';
+            const dueDate =
+              typeof args.dueDate === 'string' && args.dueDate.trim()
+                ? args.dueDate.trim()
+                : null;
+            const dueTime =
+              typeof args.dueTime === 'string' && args.dueTime.trim()
+                ? args.dueTime.trim()
+                : null;
+            const dlLabel = dueDate ? ` (截止: ${dueDate}${dueTime ? ' ' + dueTime : ''})` : '';
+            const summary = `新增工作项目待办：[${projectName}] ${title}${dlLabel}`;
+
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'create_project_task',
+              summary,
+              payload: { projectName, title, dueDate, dueTime },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+              message:
+                'Proposal saved to agent_pending_actions table. Ask the user to confirm writing to the database.',
+            };
+          } else if (name === 'propose_update_project_task') {
+            const taskCode = typeof args.taskCode === 'string' ? args.taskCode.trim() : '';
+            const title =
+              typeof args.title === 'string' && args.title.trim()
+                ? args.title.trim()
+                : undefined;
+            const dueDate =
+              typeof args.dueDate === 'string' && args.dueDate.trim()
+                ? args.dueDate.trim()
+                : undefined;
+            const dueTime =
+              typeof args.dueTime === 'string' && args.dueTime.trim()
+                ? args.dueTime.trim()
+                : undefined;
+            const clearDeadline = Boolean(args.clearDeadline);
+            const changeParts: string[] = [];
+            if (title) changeParts.push(`内容改为「${title}」`);
+            if (clearDeadline) changeParts.push(`清除截止时间`);
+            else if (dueDate || dueTime)
+              changeParts.push(`截止改为 ${dueDate || ''} ${dueTime || ''}`.trim());
+
+            const summary = `修改工作项目待办 #${taskCode.replace(/^#/, '')}：${
+              changeParts.join('，') || '更新属性'
+            }`;
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'update_project_task',
+              summary,
+              payload: { taskCode, title, dueDate, dueTime, clearDeadline },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+            };
+          } else if (name === 'propose_complete_project_task') {
+            const taskCode = typeof args.taskCode === 'string' ? args.taskCode.trim() : '';
+            const summary = `标记工作项目待办完成：#${taskCode.replace(/^#/, '')}`;
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'complete_project_task',
+              summary,
+              payload: { taskCode },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+            };
+          } else if (name === 'propose_delete_project_task') {
+            const taskCode = typeof args.taskCode === 'string' ? args.taskCode.trim() : '';
+            const summary = `删除工作项目待办：#${taskCode.replace(/^#/, '')}`;
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'delete_project_task',
+              summary,
+              payload: { taskCode },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+            };
+          } else if (name === 'propose_create_reminder') {
+            const title = typeof args.title === 'string' ? args.title.trim() : '';
+            const dueDate =
+              typeof args.dueDate === 'string' && args.dueDate.trim()
+                ? args.dueDate.trim()
+                : myt.dateStr;
+            const dueTime =
+              typeof args.dueTime === 'string' && args.dueTime.trim()
+                ? args.dueTime.trim()
+                : null;
+            const recurrence =
+              typeof args.recurrence === 'string' ? args.recurrence.trim() : 'none';
+            const summary = `新增个人日程提醒：${title} — ${dueDate}${
+              dueTime ? ' ' + dueTime : ' 全天'
+            }`;
+
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'create_reminder',
+              summary,
+              payload: { title, dueDate, dueTime, recurrence },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+              message:
+                'Proposal saved to agent_pending_actions table. Ask the user to confirm writing to the database.',
+            };
+          } else if (name === 'propose_update_reminder') {
+            const queryOrNumber =
+              typeof args.queryOrNumber === 'string' ? args.queryOrNumber.trim() : '';
+            const title =
+              typeof args.title === 'string' && args.title.trim()
+                ? args.title.trim()
+                : undefined;
+            const dueDate =
+              typeof args.dueDate === 'string' && args.dueDate.trim()
+                ? args.dueDate.trim()
+                : undefined;
+            const dueTime =
+              typeof args.dueTime === 'string' && args.dueTime.trim()
+                ? args.dueTime.trim()
+                : undefined;
+            const summary = `修改个人提醒「${queryOrNumber}」${
+              title ? ` -> ${title}` : ''
+            }${dueDate ? ` (${dueDate}${dueTime ? ' ' + dueTime : ''})` : ''}`;
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'update_reminder',
+              summary,
+              payload: { queryOrNumber, title, dueDate, dueTime },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+            };
+          } else if (name === 'propose_complete_reminder') {
+            const queryOrNumber =
+              typeof args.queryOrNumber === 'string' ? args.queryOrNumber.trim() : '';
+            const summary = `标记个人提醒完成：${queryOrNumber}`;
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'complete_reminder',
+              summary,
+              payload: { queryOrNumber },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+            };
+          } else if (name === 'propose_delete_reminder') {
+            const queryOrNumber =
+              typeof args.queryOrNumber === 'string' ? args.queryOrNumber.trim() : '';
+            const summary = `删除个人提醒：${queryOrNumber}`;
+            const queued = await params.handlers.onProposeAction({
+              actionType: 'delete_reminder',
+              summary,
+              payload: { queryOrNumber },
+            });
+            newlyProposed.push(queued);
+            toolResult = {
+              status: 'pending_user_consent',
+              actionId: queued.actionId,
+              summary: queued.summary,
+            };
+          }
+        } catch (toolErr) {
+          toolResult = {
+            error: toolErr instanceof Error ? toolErr.message : String(toolErr),
+          };
+        }
+
+        const fnResp: { id?: string; name: string; response: Record<string, unknown> } = {
           name,
           response: { result: toolResult },
-        },
+        };
+        if (fc.id) {
+          fnResp.id = fc.id;
+        }
+        responseParts.push({
+          functionResponse: fnResp,
+        });
+      }
+
+      contents.push({
+        role: 'user',
+        parts: responseParts,
       });
     }
 
-    contents.push({
-      role: 'user',
-      parts: responseParts,
-    });
+    // If tool loop finished without producing final text, run one synthesis turn without tools
+    if (!finalReplyText) {
+      const synthResponse: GenerateContentResponse = await withRetry(() =>
+        ai.models.generateContent({
+          model: FREE_TEXT_VISION_MODEL,
+          contents,
+          config: {
+            systemInstruction,
+          },
+        })
+      );
+      finalReplyText = (synthResponse.text || '').trim();
+    }
+  } catch (err) {
+    console.warn('[Agent Bot #4] Tool loop encountered error, falling back to direct synthesis:', err);
+    try {
+      const fallbackResponse: GenerateContentResponse = await withRetry(() =>
+        ai.models.generateContent({
+          model: FREE_TEXT_VISION_MODEL,
+          contents: [{ role: 'user', parts: [{ text: params.userMessage || '你好' }] }],
+          config: {
+            systemInstruction,
+          },
+        })
+      );
+      finalReplyText = (fallbackResponse.text || '').trim();
+    } catch (innerErr) {
+      console.error('[Agent Bot #4] Fallback synthesis also failed:', innerErr);
+    }
   }
 
   if (!finalReplyText) {
     finalReplyText =
       newlyProposed.length > 0
-        ? '我已经为你准备好了数据库写入提案，请确认是否存入数据库：'
-        : '我已经完成了查询，请问接下来需要怎么处理？';
+        ? `我已经为你准备好了 ${newlyProposed.length} 项数据库操作提案：\n${newlyProposed
+            .map((p, i) => `${i + 1}. ${p.summary}`)
+            .join('\n')}\n请确认是否正式写入数据库。`
+        : '我已经结合你的数据库信息完成了分析，请问你希望怎么处理或调整？';
   }
 
   return {

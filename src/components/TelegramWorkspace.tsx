@@ -282,7 +282,9 @@ export function TelegramWorkspace({
       await onSyncFromTelegram();
       onNotify(
         isVoice
-          ? '🎙️ 语音消息已通过 Gemini 3.1 Flash Lite 识别并执行！'
+          ? '🎙️ 语音消息已识别并执行！'
+          : sandboxRole === 'agent'
+          ? `已发送 "${file.name}" 给 Bot #4 分析讨论（需你确认后才会存入 DB）`
           : `Saved and indexed "${file.name}" into your library!`
       );
     } catch (err) {
@@ -362,10 +364,10 @@ export function TelegramWorkspace({
         <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#E5E2DC] mb-8">
           <div>
             <h1 className="font-editorial text-3xl font-semibold text-[#1A1918] mb-2">
-              Telegram Multi-Bot Access (1个系统 · 3个专属Bot)
+              Telegram Multi-Bot Access (1个系统 · 4个专属Bot)
             </h1>
             <p className="text-sm text-[#5E5B56] max-w-3xl leading-relaxed">
-              支持连接 <strong>3 个专属 Telegram Bot</strong>：<strong>Bot #1 (Knowledge Base Bot)</strong> 负责知识库问答、笔记与 &lt;15 MB 文档上传；<strong>Bot #2 (Smart Reminder Bot)</strong> 负责个人日程提醒；<strong>Bot #3 (Project To-Do Bot)</strong> 专属负责以 Project 为管理的工作待办（<code className="font-mono">/1</code>、<code className="font-mono">/0</code> 与早 8 点自动推送）。
+              支持连接 <strong>4 个专属 Telegram Bot</strong>：<strong>Bot #1 (Knowledge Base Bot)</strong> 负责知识库问答、笔记与 &lt;15 MB 文档上传；<strong>Bot #2 (Smart Reminder Bot)</strong> 负责个人日程提醒；<strong>Bot #3 (Project To-Do Bot)</strong> 负责以 Project 为管理的工作待办；<strong>Bot #4 (Free-Chat AI Agent)</strong> 负责自由多轮对话与征得同意后操作数据库。
             </p>
           </div>
           <button
@@ -391,15 +393,15 @@ export function TelegramWorkspace({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           {/* Left Column: Bot Setup, Webhook, Pairing & Command Cheat Sheet */}
           <div className="lg:col-span-7 space-y-6">
-            {/* Step 1: Dual-Bot Configuration & Connection */}
+            {/* Step 1: 4-Bot Configuration & Connection */}
             <section className="bg-white border border-[#E5E2DC] rounded-xl p-6 space-y-4">
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="font-editorial text-xl font-semibold text-[#1A1918]">
-                    01. Multi-Bot Architecture (1个系统 · 3个Bot配置)
+                    01. Multi-Bot Architecture (1个系统 · 4个Bot配置)
                   </h2>
                   <p className="text-xs text-[#5E5B56] mt-1">
-                    在 <code className="font-mono">.env</code> 配置 3 个 Token 即可开启三 Bot 独立分工（一次绑定，三 Bot 自动共享你的 Chat ID）。
+                    可在左侧 <strong>Settings (AI &amp; Bots)</strong> 页面或 <code className="font-mono">.env</code> 配置 4 个 Token 开启四 Bot 独立分工（一次绑定，四 Bot 自动共享你的 Chat ID）。
                   </p>
                 </div>
                 <span
@@ -675,10 +677,10 @@ export function TelegramWorkspace({
               <div className="flex items-start justify-between gap-4 mb-4">
                 <div>
                   <h2 className="font-editorial text-xl font-semibold text-[#1A1918]">
-                    02. Pair Your Telegram Chat (一次绑定，双Bot通用)
+                    02. Pair Your Telegram Chat (一次绑定，四Bot通用)
                   </h2>
                   <p className="text-xs text-[#5E5B56] mt-1">
-                    因为你在 Telegram 的个人 Chat ID 是唯一的，向任意一个 Bot 发送 <code className="font-mono">/link</code> 配对码后，两个 Bot 都会自动认得你（记得在 Telegram 对第2个 Bot 也点一次 Start）。
+                    因为你在 Telegram 的个人 Chat ID 是唯一的，向任意一个 Bot 发送 <code className="font-mono">/link</code> 配对码后，4 个 Bot 都会自动认得你（记得在 Telegram 对其它 Bot 也点一次 Start）。
                   </p>
                 </div>
                 <span
@@ -857,7 +859,7 @@ export function TelegramWorkspace({
                         : 'KnowledgeBot Preview'}
                     </p>
                     <p className="text-[11px] text-white/75 font-mono tabular-nums">
-                      {status?.stats.noteCount ?? notes.length} indexed notes · Gemini AI
+                      {status?.stats.noteCount ?? notes.length} indexed notes · Multi-Bot Sandbox
                     </p>
                   </div>
                   <span className="text-[11px] text-white/80">Live Sandbox</span>
@@ -940,6 +942,28 @@ export function TelegramWorkspace({
                       }`}
                     >
                       {msg.text}
+
+                      {msg.sender === 'bot' &&
+                        msg.text.includes('待确认写入数据库') && (
+                          <div className="mt-2.5 pt-2 border-t border-[#E5E2DC] flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void sendSandboxMessage('确认')}
+                              disabled={sandboxSending}
+                              className="flex-1 py-1.5 px-2.5 text-[11px] font-semibold text-[#166534] bg-[#DCFCE7] hover:bg-[#BBF7D0] disabled:opacity-50 rounded-md transition-colors cursor-pointer text-center"
+                            >
+                              ✅ 确认存入 DB
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void sendSandboxMessage('取消')}
+                              disabled={sandboxSending}
+                              className="flex-1 py-1.5 px-2.5 text-[11px] font-semibold text-[#B91C1C] bg-[#FEE2E2] hover:bg-[#FECACA] disabled:opacity-50 rounded-md transition-colors cursor-pointer text-center"
+                            >
+                              ❌ 取消暂不保存
+                            </button>
+                          </div>
+                        )}
 
                       {msg.citations && msg.citations.length > 0 && (
                         <div className="mt-2.5 pt-2 border-t border-[#E5E2DC] space-y-1">

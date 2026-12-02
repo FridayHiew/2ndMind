@@ -140,6 +140,8 @@ export function NotesWorkspace({
   const attachFileInputRef = useRef<HTMLInputElement | null>(null);
   const newNoteFileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedNoteIdRef = useRef<string | null>(null);
+  const loadedUpdatedAtRef = useRef<number>(0);
+  const dirtyRevisionRef = useRef<number>(0);
   const autoSaveTimerRef = useRef<number | null>(null);
 
   const filteredNotes = useMemo(() => {
@@ -171,26 +173,36 @@ export function NotesWorkspace({
   useEffect(() => {
     if (!activeNote) {
       loadedNoteIdRef.current = null;
+      loadedUpdatedAtRef.current = 0;
       setSaveState('idle');
       return;
     }
-    if (loadedNoteIdRef.current !== activeNote.id) {
-      if (autoSaveTimerRef.current) {
+    const isDifferentNote = loadedNoteIdRef.current !== activeNote.id;
+    const isExternalSyncUpdate =
+      !isDifferentNote &&
+      activeNote.updatedAtMs > loadedUpdatedAtRef.current &&
+      saveState === 'saved';
+
+    if (isDifferentNote || isExternalSyncUpdate) {
+      if (isDifferentNote && autoSaveTimerRef.current) {
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
       }
       loadedNoteIdRef.current = activeNote.id;
+      loadedUpdatedAtRef.current = activeNote.updatedAtMs;
       setDraftTitle(activeNote.title);
       setDraftContent(activeNote.content);
       setDraftCollection(activeNote.collection);
       setDraftTags(activeNote.tags);
       setDraftAttachments(activeNote.attachments || []);
-      setTagInput('');
-      setUploadError(null);
-      setConfirmDeleteId(null);
+      if (isDifferentNote) {
+        setTagInput('');
+        setUploadError(null);
+        setConfirmDeleteId(null);
+      }
       setSaveState('saved');
     }
-  }, [activeNote]);
+  }, [activeNote, saveState]);
 
   // Auto-select first note when notes load and nothing is selected
   useEffect(() => {
@@ -207,6 +219,7 @@ export function NotesWorkspace({
     tags: string[],
     attachments: NoteAttachment[]
   ) => {
+    const saveRevision = dirtyRevisionRef.current;
     setSaveState('saving');
     try {
       await onSaveNote(noteId, {
@@ -216,7 +229,10 @@ export function NotesWorkspace({
         tags,
         attachments,
       });
-      setSaveState('saved');
+      if (dirtyRevisionRef.current === saveRevision) {
+        loadedUpdatedAtRef.current = Date.now();
+        setSaveState('saved');
+      }
     } catch {
       setSaveState('dirty');
     }
@@ -230,6 +246,7 @@ export function NotesWorkspace({
     tags: string[],
     attachments: NoteAttachment[]
   ) => {
+    dirtyRevisionRef.current += 1;
     setSaveState('dirty');
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);

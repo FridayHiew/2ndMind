@@ -319,21 +319,25 @@ export function getPollingStatus(): { pollingActive: boolean; lastPollError: str
 
 export function stopTelegramPolling(): void {
   primaryPolling.active = false;
+  primaryPolling.lastError = null;
   if (primaryPolling.abortController) {
     primaryPolling.abortController.abort();
     primaryPolling.abortController = null;
   }
   reminderPolling.active = false;
+  reminderPolling.lastError = null;
   if (reminderPolling.abortController) {
     reminderPolling.abortController.abort();
     reminderPolling.abortController = null;
   }
   projectPolling.active = false;
+  projectPolling.lastError = null;
   if (projectPolling.abortController) {
     projectPolling.abortController.abort();
     projectPolling.abortController = null;
   }
   agentPolling.active = false;
+  agentPolling.lastError = null;
   if (agentPolling.abortController) {
     agentPolling.abortController.abort();
     agentPolling.abortController = null;
@@ -400,7 +404,7 @@ export async function handleIncomingTelegramPayload(
     message.document?.mime_type && message.document.mime_type.toLowerCase().startsWith('audio/')
   );
 
-  // Handle Telegram Voice Messages & Audio Files on both Bot #1 and Bot #2
+  // Handle Telegram Voice Messages & Audio Files on all 4 Bots
   if (message.voice || message.audio || isAudioDoc) {
     const voicePayload = message.voice || message.audio || message.document;
     if (voicePayload) {
@@ -451,9 +455,15 @@ export async function handleIncomingTelegramPayload(
       caption,
       document: message.document,
       photo: message.photo,
+      botRole: role,
       tokenOverride: token,
     });
     await sendTelegramHtmlMessage(chatId, reply.htmlText, reply.inlineKeyboard, token);
+    if (reply.extraMessages && reply.extraMessages.length > 0) {
+      for (const extra of reply.extraMessages) {
+        await sendTelegramHtmlMessage(chatId, extra.htmlText, undefined, token);
+      }
+    }
     return;
   }
 
@@ -763,8 +773,10 @@ async function runPollingLoopForBot(
   state: BotPollingState,
   botType: 'primary' | 'reminder' | 'project' | 'agent'
 ): Promise<void> {
+  let lastController: AbortController | null = null;
   while (state.active) {
     const controller = new AbortController();
+    lastController = controller;
     state.abortController = controller;
     let watchdogTimedOut = false;
     const watchdogTimer = setTimeout(() => {
@@ -841,7 +853,9 @@ async function runPollingLoopForBot(
       await new Promise((r) => setTimeout(r, 2000));
     }
   }
-  state.abortController = null;
+  if (lastController && state.abortController === lastController) {
+    state.abortController = null;
+  }
 }
 
 export async function startTelegramPolling(): Promise<{ pollingActive: boolean }> {
@@ -851,69 +865,45 @@ export async function startTelegramPolling(): Promise<{ pollingActive: boolean }
   const agentToken = getAgentTelegramToken();
 
   if (!primaryToken && !reminderToken && !projectToken && !agentToken) {
-    throw new Error('TELEGRAM_BOT_TOKEN is not configured in Settings > Secrets.');
+    throw new Error('TELEGRAM_BOT_TOKEN is not configured in Settings.');
   }
 
-  if (primaryToken && !primaryPolling.active) {
-    const delRes = await fetch(`https://api.telegram.org/bot${primaryToken}/deleteWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ drop_pending_updates: false }),
-    });
-    const delData = (await delRes.json()) as { ok?: boolean; description?: string };
-    if (!delData.ok) {
-      throw new Error(delData.description || 'Could not clear primary bot webhook to start polling.');
+  const startSingleBotLoop = async (
+    token: string,
+    state: BotPollingState,
+    botType: 'primary' | 'reminder' | 'project' | 'agent',
+    label: string
+  ) => {
+    if (!token || state.active) return;
+    try {
+      const delRes = await fetch(`https://api.telegram.org/bot${token}/deleteWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ drop_pending_updates: false }),
+      });
+      const delData = (await delRes.json()) as { ok?: boolean; description?: string };
+      if (!delData.ok) {
+        state.lastError =
+          delData.description || `Could not clear ${label} webhook to start polling.`;
+        console.warn(`[Telegram] ${label} polling start warning: ${state.lastError}`);
+        return;
+      }
+      state.lastError = null;
+      state.active = true;
+      console.log(`Telegram ${label} live polling started.`);
+      void runPollingLoopForBot(token, state, botType);
+    } catch (err) {
+      state.lastError = err instanceof Error ? err.message : String(err);
+      console.warn(`[Telegram] ${label} polling failed to initialize:`, state.lastError);
     }
-    primaryPolling.lastError = null;
-    primaryPolling.active = true;
-    console.log('Telegram Primary Bot live polling started.');
-    void runPollingLoopForBot(primaryToken, primaryPolling, 'primary');
-  }
+  };
 
-  if (reminderToken && !reminderPolling.active) {
-    const delRes2 = await fetch(`https://api.telegram.org/bot${reminderToken}/deleteWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ drop_pending_updates: false }),
-    });
-    const delData2 = (await delRes2.json()) as { ok?: boolean; description?: string };
-    if (delData2.ok) {
-      reminderPolling.lastError = null;
-      reminderPolling.active = true;
-      console.log('Telegram Reminder Bot (#2) live polling started.');
-      void runPollingLoopForBot(reminderToken, reminderPolling, 'reminder');
-    }
-  }
-
-  if (projectToken && !projectPolling.active) {
-    const delRes3 = await fetch(`https://api.telegram.org/bot${projectToken}/deleteWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ drop_pending_updates: false }),
-    });
-    const delData3 = (await delRes3.json()) as { ok?: boolean; description?: string };
-    if (delData3.ok) {
-      projectPolling.lastError = null;
-      projectPolling.active = true;
-      console.log('Telegram Project Bot (#3) live polling started.');
-      void runPollingLoopForBot(projectToken, projectPolling, 'project');
-    }
-  }
-
-  if (agentToken && !agentPolling.active) {
-    const delRes4 = await fetch(`https://api.telegram.org/bot${agentToken}/deleteWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ drop_pending_updates: false }),
-    });
-    const delData4 = (await delRes4.json()) as { ok?: boolean; description?: string };
-    if (delData4.ok) {
-      agentPolling.lastError = null;
-      agentPolling.active = true;
-      console.log('Telegram Free-Chat Agent Bot (#4) live polling started.');
-      void runPollingLoopForBot(agentToken, agentPolling, 'agent');
-    }
-  }
+  await Promise.all([
+    startSingleBotLoop(primaryToken, primaryPolling, 'primary', 'Primary Bot (#1)'),
+    startSingleBotLoop(reminderToken, reminderPolling, 'reminder', 'Reminder Bot (#2)'),
+    startSingleBotLoop(projectToken, projectPolling, 'project', 'Project Bot (#3)'),
+    startSingleBotLoop(agentToken, agentPolling, 'agent', 'Free-Chat Agent Bot (#4)'),
+  ]);
 
   return {
     pollingActive:
@@ -1074,49 +1064,63 @@ export async function registerTelegramWebhook(): Promise<{
     throw new Error(data.description || 'Telegram rejected the webhook registration request.');
   }
 
-  let reminderWebhookUrl: string | undefined;
-  if (reminderToken) {
-    reminderWebhookUrl = `${appUrl}/api/telegram/webhook-reminder`;
-    const reminderSecret = getWebhookSecret('reminder');
-    await fetch(`https://api.telegram.org/bot${reminderToken}/setWebhook`, {
+  const registerSecondaryWebhook = async (
+    token: string,
+    url: string,
+    secretToken: string,
+    label: string
+  ) => {
+    const hookRes = await fetch(`https://api.telegram.org/bot${token}/setWebhook`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        url: reminderWebhookUrl,
-        secret_token: reminderSecret,
+        url,
+        secret_token: secretToken,
         allowed_updates: ['message', 'callback_query'],
       }),
     });
+    const hookData = (await hookRes.json().catch(() => ({}))) as {
+      ok?: boolean;
+      description?: string;
+    };
+    if (!hookRes.ok || !hookData.ok) {
+      throw new Error(
+        hookData.description || `Telegram rejected webhook registration for ${label}.`
+      );
+    }
+  };
+
+  let reminderWebhookUrl: string | undefined;
+  if (reminderToken) {
+    reminderWebhookUrl = `${appUrl}/api/telegram/webhook-reminder`;
+    await registerSecondaryWebhook(
+      reminderToken,
+      reminderWebhookUrl,
+      getWebhookSecret('reminder'),
+      'Reminder Bot (#2)'
+    );
   }
 
   let projectWebhookUrl: string | undefined;
   if (projectToken) {
     projectWebhookUrl = `${appUrl}/api/telegram/webhook-project`;
-    const projectSecret = getWebhookSecret('project');
-    await fetch(`https://api.telegram.org/bot${projectToken}/setWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: projectWebhookUrl,
-        secret_token: projectSecret,
-        allowed_updates: ['message', 'callback_query'],
-      }),
-    });
+    await registerSecondaryWebhook(
+      projectToken,
+      projectWebhookUrl,
+      getWebhookSecret('project'),
+      'Project Bot (#3)'
+    );
   }
 
   let agentWebhookUrl: string | undefined;
   if (agentToken) {
     agentWebhookUrl = `${appUrl}/api/telegram/webhook-agent`;
-    const agentSecret = getWebhookSecret('agent');
-    await fetch(`https://api.telegram.org/bot${agentToken}/setWebhook`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        url: agentWebhookUrl,
-        secret_token: agentSecret,
-        allowed_updates: ['message', 'callback_query'],
-      }),
-    });
+    await registerSecondaryWebhook(
+      agentToken,
+      agentWebhookUrl,
+      getWebhookSecret('agent'),
+      'Free-Chat Agent Bot (#4)'
+    );
   }
 
   return {
@@ -1155,15 +1159,46 @@ export async function sendTelegramHtmlMessage(
     };
   }
 
-  const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15_000),
+    });
 
-  if (!res.ok) {
-    const body = await res.text();
-    console.error('Telegram sendMessage failed:', res.status, body);
+    if (!res.ok) {
+      const body = await res.text();
+      console.warn('Telegram HTML sendMessage failed, retrying as plain text:', res.status, body);
+      const plainFallback = htmlText
+        .replace(/<\/?(?:b|strong|i|em|u|ins|s|strike|del|code|pre|a)[^>]*>/gi, '')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&amp;/g, '&')
+        .slice(0, 4000);
+      const fallbackPayload: Record<string, unknown> = {
+        chat_id: chatId,
+        text: plainFallback,
+        disable_web_page_preview: true,
+      };
+      if (inlineKeyboard && inlineKeyboard.length > 0) {
+        fallbackPayload.reply_markup = {
+          inline_keyboard: inlineKeyboard,
+        };
+      }
+      const retryRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(fallbackPayload),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!retryRes.ok) {
+        const retryBody = await retryRes.text();
+        console.error('Telegram plain-text fallback sendMessage also failed:', retryRes.status, retryBody);
+      }
+    }
+  } catch (err) {
+    console.error('Telegram sendMessage network error:', err instanceof Error ? err.message : err);
   }
 }
 
@@ -2324,7 +2359,7 @@ export function parseTelegramNoteInput(
     collection = bracketMatch[1].trim() || 'General';
     working = working.replace(bracketMatch[0], '').trim();
   } else {
-    const plusMatch = working.match(/(?:^|\s)\+([a-zA-Z0-9_\-]{1,50})/);
+    const plusMatch = working.match(/(?:^|\s)\+([a-zA-Z0-9_\-\u4e00-\u9fff]{1,50})/);
     if (plusMatch) {
       collection = plusMatch[1].trim() || 'General';
       working = working.replace(plusMatch[0], ' ').trim();
@@ -2332,7 +2367,7 @@ export function parseTelegramNoteInput(
   }
 
   const tags: string[] = [];
-  const tagRegex = /(?:^|\s)#([a-zA-Z0-9_\-]{1,40})/g;
+  const tagRegex = /(?:^|\s)#([a-zA-Z0-9_\-\u4e00-\u9fff]{1,40})/g;
   let match: RegExpExecArray | null;
   while ((match = tagRegex.exec(working)) !== null) {
     const tag = match[1].trim();
@@ -2340,7 +2375,7 @@ export function parseTelegramNoteInput(
       tags.push(tag);
     }
   }
-  working = working.replace(/(?:^|\s)#[a-zA-Z0-9_\-]{1,40}/g, ' ').trim();
+  working = working.replace(/(?:^|\s)#[a-zA-Z0-9_\-\u4e00-\u9fff]{1,40}/g, ' ').trim();
 
   let title = defaultTitle;
   let content = working;
@@ -2362,7 +2397,7 @@ export function parseTelegramNoteInput(
       content = rest;
     }
   } else if (working.length > 0) {
-    const firstSentence = working.split(/[.!?]/)[0].trim();
+    const firstSentence = working.split(/[.!?。！？]/)[0].trim();
     title = (firstSentence || working).slice(0, 80);
     content = working;
   }
@@ -2429,6 +2464,7 @@ export async function processTelegramFileUpload(params: {
   caption: string;
   document?: IncomingTelegramPayload['document'];
   photo?: IncomingTelegramPayload['photo'];
+  botRole?: TelegramBotRole;
   isSimulated?: boolean;
   simulatedUserId?: string;
   simulatedBuffer?: Buffer;
@@ -2444,6 +2480,28 @@ export async function processTelegramFileUpload(params: {
     const msg =
       'This Telegram chat is not linked to a KnowledgeBot account yet.\n\nOpen KnowledgeBot → Telegram Bot, click "Generate Pairing Code", and send:\n/link KB-XXXXXX';
     return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
+  }
+
+  if (params.botRole === 'reminder') {
+    const plainText =
+      '🤖 这是你的专属日程提醒 Bot (Reminder Bot #2)\n上传文档与知识库笔记请发送给你的 Knowledge Base Bot (#1) 或 Free-Chat AI Agent Bot (#4)；在这里你可以直接发送文字或🎙️语音消息（如说“提醒我1230吃饭”或“今天”）。';
+    return {
+      plainText,
+      htmlText:
+        '🤖 <b>这是你的专属日程提醒 Bot (Reminder Bot #2)</b>\n上传文档与知识库笔记请发送给你的 <b>Knowledge Base Bot (#1)</b> 或 <b>Free-Chat AI Agent Bot (#4)</b>；在这里你可以直接发送文字或<b>🎙️语音消息</b>（如说“提醒我1230吃饭”或“今天”）。',
+      citations: [],
+    };
+  }
+
+  if (params.botRole === 'project') {
+    const plainText =
+      '🗂️ 这是你的专属工作项目待办 Bot (Project To-Do Bot #3)\n上传文档与知识库笔记请发送给你的 Knowledge Base Bot (#1) 或 Free-Chat AI Agent Bot (#4)；在这里你可以直接发送文字或🎙️语音消息（如说“b2c 查看 themepark 问题”或输入 /1、/0）。';
+    return {
+      plainText,
+      htmlText:
+        '🗂️ <b>这是你的专属工作项目待办 Bot (Project To-Do Bot #3)</b>\n上传文档与知识库笔记请发送给你的 <b>Knowledge Base Bot (#1)</b> 或 <b>Free-Chat AI Agent Bot (#4)</b>；在这里你可以直接发送文字或<b>🎙️语音消息</b>（如说“b2c 查看 themepark 问题”或输入 <code>/1</code>、<code>/0</code>）。',
+      citations: [],
+    };
   }
 
   try {
@@ -2492,6 +2550,26 @@ export async function processTelegramFileUpload(params: {
     }
 
     const parsedDoc = await parseDocumentBuffer(buffer, fileName, mimeType);
+
+    if (params.botRole === 'agent') {
+      const promptForAgent = [
+        `[用户上传了文件/图片: ${fileName}]`,
+        params.caption.trim()
+          ? `用户附言/要求: ${params.caption.trim()}`
+          : '请帮我分析这份文件/图片的内容，我们可以先讨论，只有当我同意保存时再提议存入数据库。',
+        `提取内容:\n${parsedDoc.extractedMarkdown.slice(0, 8000)}`,
+      ].join('\n\n');
+      return await processTelegramMessage({
+        chatId: params.chatId,
+        username: params.username,
+        firstName: params.firstName,
+        text: promptForAgent,
+        isSimulated: Boolean(params.isSimulated),
+        simulatedUserId: resolvedUserId,
+        botRole: 'agent',
+      });
+    }
+
     const cleanedCaption = params.caption
       .replace(/^\/(note|save)\b/i, '')
       .trim();
@@ -3076,7 +3154,7 @@ export async function processTelegramMessage(params: {
   if (
     /^\/(projects|newproject)\b/i.test(trimmed) ||
     /^\/p\d+(?:_(?:done|edit|delete|del))?\b/i.test(trimmed) ||
-    /^\/(?:done|edit|modify|update|delete|del|rm)\s+#?\d+\s*[-_]\s*\d+\b/i.test(trimmed)
+    /^\/(?:done|edit|modify|update|delete|del|rm)\s+#?\d+\s*[-_.]\s*\d+\b/i.test(trimmed)
   ) {
     return processProjectBotMessage({
       userId: resolvedUserId,
@@ -4126,7 +4204,7 @@ async function processProjectBotMessage(params: {
   }
 
   // 7. Edit a Project Task: /edit 1-2 <新内容/新时间/无截止>, /p1_edit 2 <新内容>, 修改 1-2 <新内容>
-  const pEditSlashMatch = trimmed.match(/^\/p(\d+)_edit\s+(\d+)\s+(.+)$/is);
+  const pEditSlashMatch = trimmed.match(/^\/p(\d+)_edit(?:\s+(\d+)(?:\s+(.*))?)?$/is);
   const stdEditMatch = !pEditSlashMatch
     ? trimmed.match(
         /^(?:\/(edit|modify|update|change)\b\s*(#?p?\d+\s*[-_.]\s*\d+|\d+\s+\d+)(?:[:：，,\s]+(.*))?|(?:帮我|请)?(?:修改|编辑|更改)(?:项目待办|待办|任务)?\s*(#?p?\d+\s*[-_.]\s*\d+)\s*(?:为|成|到|去|:|：|\s)\s*(.+))$/is
@@ -4138,6 +4216,10 @@ async function processProjectBotMessage(params: {
     let editInstruction = '';
 
     if (pEditSlashMatch) {
+      if (!pEditSlashMatch[2]) {
+        const msg = `✏️ 请指定待办序号及修改内容，例如：/p${pEditSlashMatch[1]}_edit 1 明天14:00 或 /edit ${pEditSlashMatch[1]}-1 无截止`;
+        return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
+      }
       refCode = `${pEditSlashMatch[1]}-${pEditSlashMatch[2]}`;
       editInstruction = (pEditSlashMatch[3] || '').trim();
     } else if (stdEditMatch) {
@@ -4492,7 +4574,11 @@ async function processAgentBotMessage(params: {
         strippedPunct
       ));
 
-  if (isRejectIntent && pendingBefore.length > 0) {
+  if (isRejectIntent) {
+    if (pendingBefore.length === 0) {
+      const msg = '当前没有等待取消的数据库写入提案。我们可以直接继续对话！';
+      return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
+    }
     appendAgentMessage(userId, 'user', trimmed);
     const rejectedCount = rejectAllPendingAgentActions(userId);
     const plainText = `❌ 已取消 ${rejectedCount} 项待写入提案（未写入数据库）。我们可以继续讨论或调整内容！`;
@@ -4501,16 +4587,83 @@ async function processAgentBotMessage(params: {
     return { plainText, htmlText, citations: [] };
   }
 
-  // 4. Multi-Turn Free-Chat Agent Turn with On-Demand DB Read & Consent-Gated Write Proposals
+  // 4. Multi-Turn Free-Chat Agent Turn with Live DB Snapshot + On-Demand DB Read & Consent-Gated Write Proposals
   const history = getAgentMessages(userId, 18);
+
+  // Build a live database overview snapshot so Bot #4 always has immediate visibility into what exists in the DB
+  const liveProjects = getUserProjects(userId);
+  const livePendingTasks = getUserProjectTasks(userId).filter((t) => t.status === 'pending');
+  const liveReminders = getPendingRemindersForUser(userId);
+  const recentOrMatchedNotes = searchNotesForAgent(userId, trimmed, undefined, 10, true);
+  let ragChunksText = '';
+  try {
+    const ragChunks = await retrieveRelevantChunks(userId, trimmed, 'all', 5);
+    if (ragChunks.length > 0) {
+      ragChunksText =
+        `\n[与当前话题最相关的知识库笔记段落 (Semantic RAG Hits)]:\n` +
+        ragChunks
+          .map(
+            (c, i) =>
+              `  ${i + 1}. 《${c.noteTitle}》 [分类: ${c.collection}] (noteId: ${c.noteId}): ${c.excerpt.slice(
+                0,
+                320
+              )}`
+          )
+          .join('\n');
+    }
+  } catch {
+    // ignore RAG retrieval errors in snapshot
+  }
+
+  const dbSnapshotContext = [
+    `1. 工作项目与待办 (Work Projects & To-Dos): 共 ${liveProjects.length} 个项目, ${livePendingTasks.length} 项未完成待办`,
+    livePendingTasks.length > 0
+      ? livePendingTasks
+          .slice(0, 30)
+          .map(
+            (t) =>
+              `   - #${t.displayCode} [${t.projectName}] ${t.title}${
+                t.dueDate ? ` (截止: ${t.dueDate}${t.dueTime ? ' ' + t.dueTime : ''})` : ''
+              }`
+          )
+          .join('\n')
+      : '   (当前无未完成的工作项目待办)',
+    `2. 个人日程提醒 (Personal Reminders): 共 ${liveReminders.length} 项待办提醒`,
+    liveReminders.length > 0
+      ? liveReminders
+          .slice(0, 20)
+          .map(
+            (r, idx) =>
+              `   - [提醒#${idx + 1}] ${r.title} — ${r.dueDate}${
+                r.dueTime ? ' ' + r.dueTime : ' 全天'
+              }${r.recurrence && r.recurrence !== 'none' ? ` (${r.recurrence})` : ''}`
+          )
+          .join('\n')
+      : '   (当前无未完成的个人日程提醒)',
+    `3. 知识库笔记概览 (Knowledge Base Notes):`,
+    recentOrMatchedNotes.length > 0
+      ? recentOrMatchedNotes
+          .map(
+            (n) =>
+              `   - 《${n.title}》 (noteId: ${n.noteId}, 分类: ${n.collection}, 标签: ${
+                n.tags.join(',') || '无'
+              }): ${n.contentPreview.slice(0, 220)}`
+          )
+          .join('\n')
+      : '   (当前知识库暂无笔记)',
+    ragChunksText,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const agentResult = await runFreeChatAgentTurn({
     userMessage: trimmed,
     history: history.map((m) => ({ role: m.role, content: m.content })),
     existingPendingSummaries: pendingBefore.map((p) => p.summary),
+    dbSnapshotContext,
     handlers: {
       onQueryNotes: async ({ query, collection }) => {
-        const matchedNotes = searchNotesForAgent(userId, query, collection, 8);
+        const matchedNotes = searchNotesForAgent(userId, query, collection, 10);
         const collections = getUserCollectionsSummary(userId);
         return {
           totalMatched: matchedNotes.length,

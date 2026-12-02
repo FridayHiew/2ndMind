@@ -164,6 +164,32 @@ export function authenticateAdminCredentials(params: {
   return existing;
 }
 
+export function updateAdminAccountCredentials(params: {
+  displayName?: string;
+  newPassword?: string;
+}): StoredUserRecord {
+  const existing = getPrimaryAdminUser();
+  const email = existing?.email || getConfiguredAdminEmail();
+  const displayName =
+    typeof params.displayName === 'string' && params.displayName.trim()
+      ? params.displayName.trim().slice(0, 120)
+      : existing?.displayName || email.split('@')[0] || 'Admin';
+
+  let passwordHash: string | undefined;
+  if (typeof params.newPassword === 'string' && params.newPassword.trim()) {
+    if (params.newPassword.trim().length < 6) {
+      throw new Error('新密码长度至少需要 6 个字符 (Password must be at least 6 characters).');
+    }
+    passwordHash = hashPasswordScrypt(params.newPassword.trim());
+  }
+
+  return ensureOrUpdateAdminUser({
+    email,
+    displayName,
+    passwordHash,
+  });
+}
+
 export async function requireFirebaseAuth(
   req: AuthenticatedRequest,
   res: Response,

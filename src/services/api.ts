@@ -900,3 +900,62 @@ export async function simulateTelegramFileUploadApi(
   return parseJsonOrThrow(res);
 }
 
+export async function fetchSettingsApi(): Promise<
+  import('../types').FullSettingsResponse
+> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/settings', { headers });
+  return parseJsonOrThrow(res);
+}
+
+export async function updateSettingsApi(
+  payload: Record<string, unknown>
+): Promise<import('../types').FullSettingsResponse> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/settings', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function testAiConnectionApi(): Promise<{
+  ok: boolean;
+  provider: string;
+  model: string;
+  reply: string;
+  latencyMs: number;
+}> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/settings/test-ai', {
+    method: 'POST',
+    headers,
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function updateAccountCredentialsApi(params: {
+  displayName?: string;
+  newPassword?: string;
+}): Promise<{
+  token: string;
+  user: import('../types').UserProfile;
+}> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/settings/account', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(params),
+  });
+  const data = await parseJsonOrThrow<{
+    token: string;
+    user: import('../types').UserProfile;
+  }>(res);
+  if (data.token) {
+    setSessionAuthToken(data.token);
+  }
+  return data;
+}
+
+

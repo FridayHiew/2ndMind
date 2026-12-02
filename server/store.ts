@@ -273,7 +273,12 @@ ensureColumn('reminders', 'phone_call', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('reminder_settings', 'callmebot_user', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('reminder_settings', 'telegram_unlinked_at', 'INTEGER NOT NULL DEFAULT 0');
 
-const persistentBackupPath = path.resolve(process.cwd(), 'server', 'persistent_reminders_state.json');
+const persistentBackupPath = path.join(dataDir, 'persistent_state_backup.json');
+const legacyPersistentBackupPath = path.resolve(
+  process.cwd(),
+  'server',
+  'persistent_reminders_state.json'
+);
 
 const REMINDER_COLUMNS = `reminder_id, user_id, title, due_date, due_time, status, source, pre_notified, snooze_until, last_alerted_at, auto_retry_count, awaiting_response, recurrence, linked_note_id, linked_note_title, phone_call, created_at, completed_at`;
 
@@ -358,14 +363,19 @@ export function savePersistentBackupSnapshot(): void {
 
     schedulePostgresSync(payload);
   } catch (err) {
-    console.warn('Could not write persistent reminders backup:', err);
+    console.warn('Could not write persistent state backup:', err);
   }
 }
 
 function restoreStateFromPersistentBackup(): void {
   try {
-    if (!fs.existsSync(persistentBackupPath)) return;
-    const raw = fs.readFileSync(persistentBackupPath, 'utf-8');
+    const sourcePath = fs.existsSync(persistentBackupPath)
+      ? persistentBackupPath
+      : fs.existsSync(legacyPersistentBackupPath)
+      ? legacyPersistentBackupPath
+      : null;
+    if (!sourcePath) return;
+    const raw = fs.readFileSync(sourcePath, 'utf-8');
     if (!raw.trim()) return;
     const parsed = JSON.parse(raw) as PersistentBackupState;
 
@@ -503,9 +513,18 @@ function restoreStateFromPersistentBackup(): void {
 
       if (Array.isArray(parsed.indexedNotes)) {
         const insNote = db.prepare(
-          `INSERT OR IGNORE INTO indexed_notes
+          `INSERT INTO indexed_notes
            (user_id, note_id, title, collection, tags_json, content_hash, updated_at, created_at, pinned, content, attachments_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, note_id) DO UPDATE SET
+             title = CASE WHEN excluded.updated_at > indexed_notes.updated_at THEN excluded.title ELSE indexed_notes.title END,
+             collection = CASE WHEN excluded.updated_at > indexed_notes.updated_at THEN excluded.collection ELSE indexed_notes.collection END,
+             tags_json = CASE WHEN excluded.updated_at > indexed_notes.updated_at THEN excluded.tags_json ELSE indexed_notes.tags_json END,
+             content_hash = CASE WHEN excluded.updated_at > indexed_notes.updated_at THEN excluded.content_hash ELSE indexed_notes.content_hash END,
+             content = CASE WHEN excluded.updated_at > indexed_notes.updated_at THEN excluded.content ELSE indexed_notes.content END,
+             attachments_json = CASE WHEN excluded.updated_at > indexed_notes.updated_at THEN excluded.attachments_json ELSE indexed_notes.attachments_json END,
+             pinned = CASE WHEN excluded.updated_at > indexed_notes.updated_at THEN excluded.pinned ELSE indexed_notes.pinned END,
+             updated_at = MAX(indexed_notes.updated_at, excluded.updated_at)`
         );
         for (const n of parsed.indexedNotes) {
           if (!n?.user_id || !n?.note_id) continue;
@@ -775,14 +794,15 @@ const stmtGetNoteHash = db.prepare(
   'SELECT content_hash FROM indexed_notes WHERE user_id = ? AND note_id = ?'
 );
 const stmtUpsertNote = db.prepare(`
-  INSERT INTO indexed_notes (user_id, note_id, title, collection, tags_json, content_hash, updated_at, content, attachments_json)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  INSERT INTO indexed_notes (user_id, note_id, title, collection, tags_json, content_hash, updated_at, created_at, content, attachments_json)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(user_id, note_id) DO UPDATE SET
     title = excluded.title,
     collection = excluded.collection,
     tags_json = excluded.tags_json,
     content_hash = excluded.content_hash,
     updated_at = excluded.updated_at,
+    created_at = CASE WHEN indexed_notes.created_at > 0 THEN indexed_notes.created_at ELSE excluded.created_at END,
     content = excluded.content,
     attachments_json = excluded.attachments_json
 `);
@@ -809,7 +829,9 @@ export async function indexSingleNote(
     const existingCountRow = db
       .prepare('SELECT COUNT(*) as cnt FROM note_chunks WHERE user_id = ? AND note_id = ?')
       .get(userId, note.id) as { cnt: number };
-    return { skipped: true, chunkCount: existingCountRow.cnt };
+    if (existingCountRow.cnt > 0) {
+      return { skipped: true, chunkCount: existingCountRow.cnt };
+    }
   }
 
   const chunks = chunkMarkdown(note.title, note.content, note.tags, attachments);
@@ -835,6 +857,7 @@ export async function indexSingleNote(
       note.collection,
       JSON.stringify(note.tags),
       contentHash,
+      now,
       now,
       note.content,
       attachmentsJson
@@ -1055,11 +1078,20 @@ function dotProduct(a: number[], b: number[]): number {
 }
 
 function tokenize(text: string): string[] {
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
+  const lower = text.toLowerCase();
+  const asciiTokens = lower.match(/[a-z0-9_]{2,}/g) || [];
+  const cjkTokens: string[] = [];
+  const cjkRuns = lower.match(/[\u4e00-\u9fff]+/g) || [];
+  for (const run of cjkRuns) {
+    if (run.length === 1) {
+      cjkTokens.push(run);
+    } else {
+      for (let i = 0; i < run.length - 1; i++) {
+        cjkTokens.push(run.slice(i, i + 2));
+      }
+    }
+  }
+  return Array.from(new Set([...asciiTokens, ...cjkTokens]));
 }
 
 function computeLexicalScore(queryTokens: string[], title: string, excerpt: string): number {
@@ -4030,14 +4062,23 @@ export function createProjectTask(params: {
 
   const taskId = `ptask_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const cleanTitle = (params.title.trim() || 'Untitled Task').slice(0, 200);
-  const cleanDate =
+  const rawTime = typeof params.dueTime === 'string' ? params.dueTime.trim() : '';
+  const timeMatch = rawTime.match(/^(\d{1,2}):(\d{2})$/);
+  let cleanTime: string | null = null;
+  if (timeMatch) {
+    const hh = Number(timeMatch[1]);
+    const mm = Number(timeMatch[2]);
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      cleanTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    }
+  }
+  let cleanDate =
     params.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(params.dueDate.trim())
       ? params.dueDate.trim()
       : null;
-  const cleanTime =
-    cleanDate && params.dueTime && /^\d{2}:\d{2}$/.test(params.dueTime.trim())
-      ? params.dueTime.trim()
-      : null;
+  if (cleanTime && !cleanDate) {
+    cleanDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  }
   const now = Date.now();
 
   db.prepare(
@@ -4182,13 +4223,25 @@ export function updateProjectTask(
   }
 
   let nextDueTime: string | null = existing.dueTime;
-  if (!nextDueDate || updates.dueTime === null || updates.dueTime === '') {
+  if (updates.dueTime === null || updates.dueTime === '') {
     nextDueTime = null;
-  } else if (
-    typeof updates.dueTime === 'string' &&
-    /^\d{2}:\d{2}$/.test(updates.dueTime.trim())
-  ) {
-    nextDueTime = updates.dueTime.trim();
+  } else if (typeof updates.dueTime === 'string') {
+    const m = updates.dueTime.trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (m) {
+      const hh = Number(m[1]);
+      const mm = Number(m[2]);
+      if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        nextDueTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+      }
+    }
+  }
+
+  if (nextDueTime && !nextDueDate) {
+    if (updates.dueDate === null) {
+      nextDueTime = null;
+    } else {
+      nextDueDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    }
   }
 
   const scheduleChanged =
@@ -4317,10 +4370,15 @@ export function acknowledgeAllAwaitingProjectTasks(userId: string): number {
 export type AgentActionType =
   | 'create_note'
   | 'update_note'
+  | 'delete_note'
   | 'create_project_task'
+  | 'update_project_task'
   | 'complete_project_task'
+  | 'delete_project_task'
   | 'create_reminder'
-  | 'complete_reminder';
+  | 'update_reminder'
+  | 'complete_reminder'
+  | 'delete_reminder';
 
 export interface AgentMessageRecord {
   id: string;
@@ -4578,7 +4636,8 @@ export async function executeAndApproveAgentPendingAction(
     });
     resultPlain = `📝 已存入知识库笔记：《${created.title}》 (分类: ${created.collection} · 已建立 ${created.chunkCount} 个检索段落)`;
   } else if (existing.actionType === 'update_note') {
-    const noteId = typeof p.noteId === 'string' ? p.noteId.trim() : '';
+    const rawNoteId = typeof p.noteId === 'string' ? p.noteId.trim() : '';
+    const noteId = rawNoteId.replace(/^[\[("'「《]+|[\])"'」》]+$/g, '').trim();
     const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : '';
     const content = typeof p.content === 'string' ? p.content.trim() : '';
     const collection = typeof p.collection === 'string' ? p.collection.trim() : undefined;
@@ -4586,11 +4645,16 @@ export async function executeAndApproveAgentPendingAction(
       ? p.tags.map((t) => String(t).replace(/^#+/, '').trim()).filter(Boolean)
       : undefined;
 
-    const existingNote = noteId
-      ? getUserNotesFromDb(userId).find((n) => n.id === noteId) || null
-      : null;
+    const allNotes = getUserNotesFromDb(userId);
+    const existingNote =
+      (noteId ? allNotes.find((n) => n.id === noteId) : null) ||
+      (title
+        ? allNotes.find((n) => n.title.toLowerCase() === title.toLowerCase()) ||
+          allNotes.find((n) => n.title.toLowerCase().includes(title.toLowerCase()))
+        : null) ||
+      null;
     if (existingNote) {
-      const updated = await updateNoteInDb(userId, noteId, {
+      const updated = await updateNoteInDb(userId, existingNote.id, {
         title: title || existingNote.title,
         content: content || existingNote.content,
         collection: collection || existingNote.collection,
@@ -4607,6 +4671,38 @@ export async function executeAndApproveAgentPendingAction(
         attachments: [],
       });
       resultPlain = `📝 已新建并存入知识库笔记：《${created.title}》 (分类: ${created.collection})`;
+    }
+  } else if (existing.actionType === 'delete_note') {
+    const rawNoteId = typeof p.noteId === 'string' ? p.noteId.trim() : '';
+    const noteId = rawNoteId.replace(/^[\[("'「《]+|[\])"'」》]+$/g, '').trim();
+    const rawQuery =
+      typeof p.queryOrTitle === 'string' && p.queryOrTitle.trim()
+        ? p.queryOrTitle
+        : typeof p.title === 'string'
+        ? p.title
+        : '';
+    const titleQuery = rawQuery.replace(/^[《"']|[》"']$/g, '').trim().toLowerCase();
+    const allNotes = getUserNotesFromDb(userId);
+    const searchFallbackHit = titleQuery
+      ? searchNotesForAgent(userId, titleQuery, undefined, 1)[0]
+      : undefined;
+    const target =
+      (noteId ? allNotes.find((n) => n.id === noteId) : null) ||
+      (titleQuery
+        ? allNotes.find(
+            (n) =>
+              n.title.toLowerCase() === titleQuery ||
+              n.title.toLowerCase().includes(titleQuery)
+          ) ||
+          (searchFallbackHit
+            ? allNotes.find((n) => n.id === searchFallbackHit.noteId)
+            : null)
+        : null);
+    if (target) {
+      deleteIndexedNote(userId, target.id);
+      resultPlain = `🗑️ 已从数据库删除知识库笔记：《${target.title}》`;
+    } else {
+      resultPlain = `⚠️ 未找到要删除的笔记 "${rawQuery.trim() || noteId}"`;
     }
   } else if (existing.actionType === 'create_project_task') {
     const projectName =
@@ -4631,12 +4727,64 @@ export async function executeAndApproveAgentPendingAction(
       ? ` (${created.task.dueDate}${created.task.dueTime ? ' ' + created.task.dueTime : ''})`
       : '';
     resultPlain = `🗂️ 已存入工作项目待办：${created.task.displayCode} [#${created.project.projectNumber} ${created.project.name}] ${created.task.title}${dl}`;
+  } else if (existing.actionType === 'update_project_task') {
+    const taskCode = typeof p.taskCode === 'string' ? p.taskCode.trim() : '';
+    const target = findPendingProjectTaskByCode(userId, taskCode);
+    if (!target) {
+      resultPlain = `⚠️ 未找到编号为 "${taskCode}" 的未完成工作项目待办`;
+    } else {
+      let targetProjectId = target.projectId;
+      if (
+        typeof p.projectName === 'string' &&
+        p.projectName.trim() &&
+        p.projectName.trim().toLowerCase() !== target.projectName.toLowerCase()
+      ) {
+        targetProjectId = findOrCreateProjectByName(userId, p.projectName.trim()).project.id;
+      }
+      const nextTitle =
+        typeof p.title === 'string' && p.title.trim() ? p.title.trim() : target.title;
+      const clearDl = Boolean(p.clearDeadline);
+      const nextDueDate = clearDl
+        ? null
+        : typeof p.dueDate === 'string' && p.dueDate.trim()
+        ? p.dueDate.trim()
+        : p.dueDate === null
+        ? null
+        : target.dueDate;
+      const nextDueTime = clearDl
+        ? null
+        : typeof p.dueTime === 'string' && p.dueTime.trim()
+        ? p.dueTime.trim()
+        : p.dueTime === null
+        ? null
+        : target.dueTime;
+
+      const updated = updateProjectTask(userId, target.id, {
+        projectId: targetProjectId,
+        title: nextTitle,
+        dueDate: nextDueDate,
+        dueTime: nextDueTime,
+      });
+      resultPlain = updated
+        ? `✏️ 已更新工作项目待办：${updated.displayCode} [${updated.projectName}] ${updated.title}${
+            updated.dueDate
+              ? ` (${updated.dueDate}${updated.dueTime ? ' ' + updated.dueTime : ''})`
+              : ' (无截止)'
+          }`
+        : `⚠️ 更新工作项目待办失败`;
+    }
   } else if (existing.actionType === 'complete_project_task') {
     const taskCode = typeof p.taskCode === 'string' ? p.taskCode.trim() : '';
     const completed = completeProjectTaskByCode(userId, taskCode);
     resultPlain = completed
       ? `✅ 已标记工作项目待办完成：${completed.oldDisplayCode} [${completed.task.projectName}] ${completed.task.title}`
       : `⚠️ 未找到编号为 "${taskCode}" 的未完成项目待办`;
+  } else if (existing.actionType === 'delete_project_task') {
+    const taskCode = typeof p.taskCode === 'string' ? p.taskCode.trim() : '';
+    const deleted = deleteProjectTaskByCode(userId, taskCode);
+    resultPlain = deleted
+      ? `🗑️ 已删除工作项目待办：${deleted.displayCode} [${deleted.projectName}] ${deleted.title}`
+      : `⚠️ 未找到编号为 "${taskCode}" 的项目待办`;
   } else if (existing.actionType === 'create_reminder') {
     const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : '提醒事项';
     const dueDate =
@@ -4661,6 +4809,33 @@ export async function executeAndApproveAgentPendingAction(
     resultPlain = `⏰ 已存入个人日程提醒：${created.title} — ${created.dueDate}${
       created.dueTime ? ' ' + created.dueTime : ' 全天'
     }`;
+  } else if (existing.actionType === 'update_reminder') {
+    const queryOrNumber =
+      typeof p.queryOrNumber === 'string' ? p.queryOrNumber.trim() : '';
+    const target = findPendingReminderByIndexOrQuery(userId, queryOrNumber);
+    if (!target) {
+      resultPlain = `⚠️ 未找到匹配 "${queryOrNumber}" 的未完成个人提醒`;
+    } else {
+      const rem = target.reminder;
+      const updated = updateReminder(userId, rem.id, {
+        title: typeof p.title === 'string' && p.title.trim() ? p.title.trim() : rem.title,
+        dueDate:
+          typeof p.dueDate === 'string' && p.dueDate.trim()
+            ? p.dueDate.trim()
+            : rem.dueDate,
+        dueTime:
+          typeof p.dueTime === 'string' && p.dueTime.trim()
+            ? p.dueTime.trim()
+            : p.dueTime === null
+            ? null
+            : rem.dueTime,
+      });
+      resultPlain = updated
+        ? `✏️ 已修改个人日程提醒：${updated.title} — ${updated.dueDate}${
+            updated.dueTime ? ' ' + updated.dueTime : ' 全天'
+          }`
+        : `⚠️ 修改个人提醒失败`;
+    }
   } else if (existing.actionType === 'complete_reminder') {
     const queryOrNumber =
       typeof p.queryOrNumber === 'string' ? p.queryOrNumber.trim() : '';
@@ -4668,6 +4843,13 @@ export async function executeAndApproveAgentPendingAction(
     resultPlain = completed
       ? `✅ 已标记个人提醒完成：${completed.title}`
       : `⚠️ 未找到匹配 "${queryOrNumber}" 的未完成个人提醒`;
+  } else if (existing.actionType === 'delete_reminder') {
+    const queryOrNumber =
+      typeof p.queryOrNumber === 'string' ? p.queryOrNumber.trim() : '';
+    const deleted = deleteReminderByIndexOrQuery(userId, queryOrNumber);
+    resultPlain = deleted
+      ? `🗑️ 已删除个人日程提醒：${deleted.title}`
+      : `⚠️ 未找到匹配 "${queryOrNumber}" 的个人提醒`;
   }
 
   const now = Date.now();
@@ -4689,7 +4871,8 @@ export function searchNotesForAgent(
   userId: string,
   query?: string,
   collection?: string,
-  limit = 8
+  limit = 10,
+  fallbackToRecent = false
 ): Array<{
   noteId: string;
   title: string;
@@ -4702,22 +4885,62 @@ export function searchNotesForAgent(
   const q = (query || '').trim().toLowerCase();
   const col = (collection || '').trim().toLowerCase();
 
-  const filtered = allNotes.filter((n) => {
+  const pool = allNotes.filter((n) => {
     if (col && col !== 'all' && n.collection.toLowerCase() !== col) {
       return false;
     }
-    if (!q) return true;
-    const hay = `${n.title} ${n.collection} ${n.tags.join(' ')} ${n.content}`.toLowerCase();
-    const tokens = q.split(/\s+/).filter(Boolean);
-    return tokens.some((tok) => hay.includes(tok));
+    return true;
   });
 
-  return filtered.slice(0, limit).map((n) => ({
+  if (!q) {
+    return pool.slice(0, limit).map((n) => ({
+      noteId: n.id,
+      title: n.title,
+      collection: n.collection,
+      tags: n.tags,
+      contentPreview: n.content.length > 1500 ? `${n.content.slice(0, 1500)}...` : n.content,
+      updatedAt: n.updatedAtMs,
+    }));
+  }
+
+  // Extract both alphanumeric tokens and CJK 2-char / 1-char tokens so Chinese queries without spaces always match
+  const wordTokens = q.match(/[a-z0-9_\-]{2,}/g) || [];
+  const cjkChars = q.match(/[\u4e00-\u9fff]/g) || [];
+  const cjkBigrams: string[] = [];
+  for (let i = 0; i < cjkChars.length - 1; i++) {
+    cjkBigrams.push(cjkChars[i] + cjkChars[i + 1]);
+  }
+  const searchTerms = Array.from(
+    new Set([q, ...wordTokens, ...cjkBigrams, ...cjkChars])
+  ).filter(Boolean);
+
+  const scored = pool.map((n) => {
+    const titleLower = n.title.toLowerCase();
+    const hay = `${titleLower} ${n.collection.toLowerCase()} ${n.tags
+      .join(' ')
+      .toLowerCase()} ${n.content.toLowerCase()}`;
+    let score = 0;
+    if (hay.includes(q)) score += 10;
+    for (const term of searchTerms) {
+      if (titleLower.includes(term)) score += term.length >= 2 ? 4 : 1;
+      else if (hay.includes(term)) score += term.length >= 2 ? 2 : 0.5;
+    }
+    return { note: n, score };
+  });
+
+  const matched = scored
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || b.note.updatedAtMs - a.note.updatedAtMs)
+    .map((item) => item.note);
+
+  const finalNotes = matched.length > 0 ? matched : fallbackToRecent ? pool : [];
+
+  return finalNotes.slice(0, limit).map((n) => ({
     noteId: n.id,
     title: n.title,
     collection: n.collection,
     tags: n.tags,
-    contentPreview: n.content.length > 800 ? `${n.content.slice(0, 800)}...` : n.content,
+    contentPreview: n.content.length > 1500 ? `${n.content.slice(0, 1500)}...` : n.content,
     updatedAt: n.updatedAtMs,
   }));
 }

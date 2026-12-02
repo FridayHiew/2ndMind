@@ -507,7 +507,7 @@ export function AskWorkspace({
             </div>
             <p className="mt-2 text-[11px] text-[#7A766F] flex items-center justify-between">
               <span>Press Enter to ask · Shift+Enter for newline</span>
-              <span>Gemini 3.1 Flash Lite · Embedding 2 (Free Tier)</span>
+              <span>Hybrid Semantic + Keyword RAG · Clickable Citations</span>
             </p>
           </form>
         </div>

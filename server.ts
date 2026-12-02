@@ -10,11 +10,11 @@ import {
   isInitialAdminSetupRequired,
   requireFirebaseAuth,
   signLocalJwt,
+  updateAdminAccountCredentials,
   type AuthenticatedRequest,
 } from './server/auth.ts';
 import { MAX_ATTACHMENT_BYTES, parseDocumentBuffer } from './server/documentParser.ts';
 import {
-  FREE_TEXT_VISION_MODEL,
   fetchAndSummarizeWebUrl,
   generateGroundedAnswer,
   getMalaysiaDateTime,
@@ -22,9 +22,17 @@ import {
   parseProjectTasksFromText,
   parseReminderEditFromText,
   parseReminderFromText,
+  syncActiveGeminiModelFromSettings,
+  testActiveAiConnection,
   type ConversationTurn,
   type NoteAttachmentRef,
 } from './server/gemini.ts';
+import {
+  getActiveModelDisplaySummary,
+  getPublicSystemSettings,
+  updateSystemSettings,
+  type UpdateSystemSettingsInput,
+} from './server/systemSettings.ts';
 import {
   ackPendingTelegramSync,
   acknowledgeReminderById,
@@ -117,7 +125,7 @@ const upload = multer({
 
 function sanitizeAttachments(raw: unknown): NoteAttachmentRef[] {
   if (!Array.isArray(raw)) return [];
-  const validTypes = new Set(['image', 'word', 'ppt', 'text', 'md']);
+  const validTypes = new Set(['image', 'word', 'ppt', 'pdf', 'text', 'md']);
   const clean: NoteAttachmentRef[] = [];
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
@@ -182,7 +190,8 @@ async function startServer(): Promise<void> {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      model: FREE_TEXT_VISION_MODEL,
+      model: syncActiveGeminiModelFromSettings(),
+      activeModel: getActiveModelDisplaySummary(),
       database: getDatabaseEngineStatus(),
     });
   });
@@ -1815,6 +1824,7 @@ async function startServer(): Promise<void> {
               username: req.user!.name,
               firstName: req.user!.name,
               caption,
+              botRole,
               isSimulated: true,
               simulatedUserId: uid,
               simulatedBuffer: file.buffer,
@@ -1930,6 +1940,130 @@ async function startServer(): Promise<void> {
       }
     } catch (err) {
       console.error('Telegram agent webhook handling error:', err);
+    }
+  });
+
+  // --- Unified System & AI Settings Endpoints ---
+
+  app.get('/api/settings', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.user!.uid;
+      const system = getPublicSystemSettings();
+      const reminderSettings = getUserReminderSettings(userId);
+      const database = getDatabaseEngineStatus();
+      const botInfo = await getTelegramBotInfo();
+      res.json({
+        system,
+        reminderSettings,
+        database,
+        botInfo,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not load settings.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.put('/api/settings', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = req.user!.uid;
+      const body = (req.body || {}) as UpdateSystemSettingsInput & {
+        todayDigestTimes?: string[];
+        tomorrowDigestTime?: string;
+        callmebotUser?: string;
+      };
+
+      const { settings, telegramTokensChanged } = updateSystemSettings(body);
+      syncActiveGeminiModelFromSettings();
+
+      if (
+        Array.isArray(body.todayDigestTimes) ||
+        typeof body.tomorrowDigestTime === 'string' ||
+        typeof body.callmebotUser === 'string'
+      ) {
+        updateUserReminderSettings(userId, {
+          todayDigestTimes: Array.isArray(body.todayDigestTimes)
+            ? body.todayDigestTimes
+            : undefined,
+          tomorrowDigestTime:
+            typeof body.tomorrowDigestTime === 'string'
+              ? body.tomorrowDigestTime
+              : undefined,
+          callmebotUser:
+            typeof body.callmebotUser === 'string' ? body.callmebotUser : undefined,
+        });
+      }
+
+      // If Telegram Bot tokens changed on a local server, hot-reload polling automatically
+      const appUrl = (process.env.APP_URL || '').trim();
+      const isAiStudioCloudPreview = appUrl.includes('.run.app');
+      if (telegramTokensChanged && !isAiStudioCloudPreview) {
+        stopTelegramPolling();
+        if (
+          getTelegramToken() ||
+          getReminderTelegramToken() ||
+          getProjectTelegramToken() ||
+          getAgentTelegramToken()
+        ) {
+          await startTelegramPolling().catch((err) => {
+            console.warn('Telegram hot-reload polling warning:', err);
+          });
+        }
+      }
+
+      const reminderSettings = getUserReminderSettings(userId);
+      const database = getDatabaseEngineStatus();
+      const botInfo = await getTelegramBotInfo();
+
+      res.json({
+        system: settings,
+        reminderSettings,
+        database,
+        botInfo,
+        telegramReloaded: telegramTokensChanged && !isAiStudioCloudPreview,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not save settings.';
+      res.status(500).json({ error: message });
+    }
+  });
+
+  app.post('/api/settings/test-ai', requireFirebaseAuth, async (_req: AuthenticatedRequest, res) => {
+    try {
+      const result = await testActiveAiConnection();
+      res.json(result);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'AI connection test failed.';
+      res.status(400).json({ error: message });
+    }
+  });
+
+  app.put('/api/settings/account', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const { displayName, newPassword } = (req.body || {}) as {
+        displayName?: string;
+        newPassword?: string;
+      };
+      const updatedUser = updateAdminAccountCredentials({ displayName, newPassword });
+      const token = await signLocalJwt({
+        uid: updatedUser.uid,
+        email: updatedUser.email,
+        name: updatedUser.displayName,
+      });
+      res.json({
+        token,
+        user: {
+          uid: updatedUser.uid,
+          email: updatedUser.email,
+          displayName: updatedUser.displayName,
+          collections: updatedUser.collections,
+          createdAt: updatedUser.createdAt,
+          updatedAt: updatedUser.updatedAt,
+        },
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not update account.';
+      res.status(400).json({ error: message });
     }
   });
 

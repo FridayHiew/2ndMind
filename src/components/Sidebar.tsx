@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  Settings,
   Trash2,
   X,
 } from 'lucide-react';
@@ -196,6 +197,24 @@ export function Sidebar({
           <span className="flex items-center gap-2.5 truncate">
             <Send className="w-4 h-4 shrink-0" />
             <span className="truncate">Telegram Bot</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSelectView('settings');
+            onCloseMobile();
+          }}
+          className={`w-full flex items-center justify-between px-3 py-2 text-sm rounded-lg transition-colors cursor-pointer ${
+            activeView === 'settings'
+              ? 'bg-white text-[#1B4332] font-semibold border border-[#E5E2DC]'
+              : 'text-[#3E3C38] hover:bg-[#E9E6DE]/70 font-medium border border-transparent'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 truncate">
+            <Settings className="w-4 h-4 shrink-0" />
+            <span className="truncate">Settings (AI & Bots)</span>
           </span>
         </button>
       </div>

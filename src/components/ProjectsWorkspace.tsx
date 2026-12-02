@@ -103,7 +103,19 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
 
   useEffect(() => {
     void loadProjects();
-  }, [loadProjects]);
+    const timer = window.setInterval(() => {
+      if (submittingTask || Boolean(editingTaskId) || savingEdit) return;
+      void fetchProjectsApi()
+        .then((res) => {
+          setProjects(res.projects);
+          setTasks(res.tasks);
+          setMalaysiaTime(res.malaysiaTime);
+          syncCounts(res.tasks);
+        })
+        .catch(() => undefined);
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [loadProjects, syncCounts, submittingTask, editingTaskId, savingEdit]);
 
   const handleNaturalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -4,6 +4,7 @@ import { AskWorkspace } from './components/AskWorkspace';
 import { NotesWorkspace } from './components/NotesWorkspace';
 import { ProjectsWorkspace } from './components/ProjectsWorkspace';
 import { RemindersWorkspace } from './components/RemindersWorkspace';
+import { SettingsWorkspace } from './components/SettingsWorkspace';
 import { Sidebar } from './components/Sidebar';
 import { SignInView } from './components/SignInView';
 import { TelegramWorkspace } from './components/TelegramWorkspace';
@@ -111,9 +112,10 @@ export default function App() {
   }, []);
 
   // Refresh notes, collections, reminders, and Telegram updates from PostgreSQL / Local DB
-  const pullPendingTelegramSync = useCallback(async () => {
-    if (!profile || pullingTelegramRef.current) return;
+  const pullPendingTelegramSync = useCallback(async (): Promise<Note[] | null> => {
+    if (!profile || pullingTelegramRef.current) return null;
     pullingTelegramRef.current = true;
+    let latestNotes: Note[] | null = null;
     try {
       const [notesData, remData, projData, pending] = await Promise.all([
         fetchNotesApi().catch(() => null),
@@ -123,6 +125,7 @@ export default function App() {
       ]);
 
       if (notesData && Array.isArray(notesData.notes)) {
+        latestNotes = notesData.notes;
         setNotes(notesData.notes);
         if (notesData.stats) {
           setIndexStats(notesData.stats);
@@ -163,7 +166,11 @@ export default function App() {
     } finally {
       pullingTelegramRef.current = false;
     }
+    return latestNotes;
   }, [profile]);
+
+  const pullSyncRef = useRef(pullPendingTelegramSync);
+  pullSyncRef.current = pullPendingTelegramSync;
 
   // Initial load and periodic refresh once authenticated
   useEffect(() => {
@@ -182,6 +189,13 @@ export default function App() {
         }
         if (notesRes?.stats) {
           setIndexStats(notesRes.stats);
+        }
+        if (notesRes && Array.isArray(notesRes.collections)) {
+          setProfile((prev) =>
+            prev && notesRes.collections.join('|') !== prev.collections.join('|')
+              ? { ...prev, collections: notesRes.collections }
+              : prev
+          );
         }
         if (chatsRes && Array.isArray(chatsRes.chats)) {
           setChats(chatsRes.chats);
@@ -206,7 +220,7 @@ export default function App() {
       });
 
     const syncTimer = window.setInterval(() => {
-      void pullPendingTelegramSync();
+      void pullSyncRef.current();
     }, 8000);
 
     return () => {
@@ -429,11 +443,16 @@ export default function App() {
     if (!profile || syncingIndex) return;
     setSyncingIndex(true);
     try {
-      await pullPendingTelegramSync();
-      const summary = await syncNotesIndex(notes);
+      const syncedNotes =
+        (await pullPendingTelegramSync()) ??
+        (await fetchNotesApi()
+          .then((r) => (Array.isArray(r.notes) ? r.notes : null))
+          .catch(() => null)) ??
+        notes;
+      const summary = await syncNotesIndex(syncedNotes);
       const latestStats = await fetchIndexStats();
       setIndexStats(latestStats);
-      showToast(`Indexed ${notes.length} notes (${summary.totalChunks} passages).`);
+      showToast(`Indexed ${syncedNotes.length} notes (${summary.totalChunks} passages).`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Index sync failed.');
     } finally {
@@ -546,6 +565,8 @@ export default function App() {
       ? ['KnowledgeBot', 'Work Projects To-Do (Bot #3)']
       : activeView === 'telegram'
       ? ['KnowledgeBot', 'Telegram Bot']
+      : activeView === 'settings'
+      ? ['KnowledgeBot', 'Settings (AI & Bots)']
       : selectedCollection === 'all'
       ? ['KnowledgeBot', 'All Notes']
       : ['KnowledgeBot', 'Collections', selectedCollection];
@@ -587,7 +608,7 @@ export default function App() {
 
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm truncate">
               {breadcrumbTrail.map((crumb, idx) => (
-                <span key={crumb} className="flex items-center gap-2 truncate">
+                <span key={`${idx}-${crumb}`} className="flex items-center gap-2 truncate">
                   {idx > 0 && <span className="text-[#A39F97]">/</span>}
                   <span
                     className={
@@ -693,7 +714,20 @@ export default function App() {
             notes={notes}
             onOpenNote={handleOpenNoteById}
             onNotify={showToast}
-            onSyncFromTelegram={pullPendingTelegramSync}
+            onSyncFromTelegram={async () => {
+              await pullPendingTelegramSync();
+            }}
+          />
+        )}
+
+        {activeView === 'settings' && (
+          <SettingsWorkspace
+            profile={profile}
+            indexStats={indexStats}
+            syncingIndex={syncingIndex}
+            onSyncIndex={handleManualSync}
+            onProfileUpdated={setProfile}
+            onShowToast={showToast}
           />
         )}
       </div>

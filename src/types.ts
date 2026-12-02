@@ -18,7 +18,61 @@ export const LIMITS = {
 
 export const DEFAULT_COLLECTIONS = ['General', 'Research', 'Work', 'Reading Notes'];
 
-export type WorkspaceView = 'ask' | 'notes' | 'reminders' | 'projects' | 'telegram';
+export type WorkspaceView =
+  | 'ask'
+  | 'notes'
+  | 'reminders'
+  | 'projects'
+  | 'telegram'
+  | 'settings';
+
+export type AiProviderType = 'gemini' | 'deepseek' | 'local_llm' | 'openai_compatible';
+
+export interface MaskedSecretField {
+  configured: boolean;
+  masked: string;
+}
+
+export interface SystemSettingsInfo {
+  aiProvider: AiProviderType;
+  activeModelSummary: string;
+  geminiModel: string;
+  geminiEmbeddingModel: string;
+  geminiApiKeyStatus: MaskedSecretField;
+
+  deepseekBaseUrl: string;
+  deepseekModel: string;
+  deepseekApiKeyStatus: MaskedSecretField;
+
+  localLlmBaseUrl: string;
+  localLlmModel: string;
+  localLlmApiKeyStatus: MaskedSecretField;
+
+  openaiBaseUrl: string;
+  openaiModel: string;
+  openaiApiKeyStatus: MaskedSecretField;
+
+  multimodalFallbackToGemini: boolean;
+
+  telegramBots: {
+    bot1Knowledge: MaskedSecretField;
+    bot2Reminder: MaskedSecretField;
+    bot3Project: MaskedSecretField;
+    bot4Agent: MaskedSecretField;
+    webhookSecret: MaskedSecretField;
+  };
+  appUrl: string;
+  isAiStudioPreview: boolean;
+  updatedAt: number;
+}
+
+export interface FullSettingsResponse {
+  system: SystemSettingsInfo;
+  reminderSettings: ReminderSettingsInfo;
+  database: DatabaseEngineInfo;
+  botInfo: TelegramStatusResponse['bot'];
+  telegramReloaded?: boolean;
+}
 
 export interface DatabaseEngineInfo {
   engine: 'postgresql' | 'sqlite-local';

@@ -444,6 +444,7 @@ export async function initPostgresAndHydrate(
                ON CONFLICT(user_id) DO UPDATE SET
                  today_digest_times_json = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.today_digest_times_json ELSE reminder_settings.today_digest_times_json END,
                  tomorrow_digest_time = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.tomorrow_digest_time ELSE reminder_settings.tomorrow_digest_time END,
+                 callmebot_user = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.callmebot_user ELSE reminder_settings.callmebot_user END,
                  telegram_unlinked_at = MAX(reminder_settings.telegram_unlinked_at, excluded.telegram_unlinked_at),
                  updated_at = MAX(reminder_settings.updated_at, excluded.updated_at)`
             )
