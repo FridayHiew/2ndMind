@@ -105,6 +105,7 @@ export function AskWorkspace({
   const [scopeCollection, setScopeCollection] = useState('all');
   const [strictGrounding, setStrictGrounding] = useState(true);
   const [inspectedCitation, setInspectedCitation] = useState<CitationSource | null>(null);
+  const [showMobileThreads, setShowMobileThreads] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const activeChat = useMemo(
@@ -135,22 +136,22 @@ export function AskWorkspace({
   const suggestedPrompts = useMemo(() => {
     if (notes.length === 0) {
       return [
-        'Summarize my key architectural principles',
-        'What are the action items in my recent work notes?',
-        'Compare my reading notes on note-taking systems',
+        '总结我知识库中的核心架构与设计原则',
+        '我最近的工作笔记里有哪些待办与关键结论？',
+        '对比我收藏的几篇笔记中的重点差异',
       ];
     }
     const prompts: string[] = [];
     if (notes[0]) {
-      prompts.push(`Summarize the key points from "${notes[0].title}"`);
+      prompts.push(`总结《${notes[0].title}》的核心要点与行动项`);
     }
     if (notes[1]) {
-      prompts.push(`What checklists or guardrails are mentioned in "${notes[1].title}"?`);
+      prompts.push(`《${notes[1].title}》里提到了哪些关键规则或检查清单？`);
     }
     if (notes.length >= 2) {
-      prompts.push('What themes or principles connect my saved notes?');
+      prompts.push('我保存的这些知识笔记之间有哪些共同主题或核心结论？');
     } else if (notes[0]) {
-      prompts.push(`List any concrete recommendations inside "${notes[0].title}"`);
+      prompts.push(`列出《${notes[0].title}》中的具体建议与注意事项`);
     }
     return prompts.slice(0, 3);
   }, [notes]);
@@ -167,12 +168,66 @@ export function AskWorkspace({
     });
   };
 
+  const renderThreadList = () => (
+    <div className="flex-1 overflow-y-auto p-2 space-y-1">
+      {chats.length === 0 ? (
+        <p className="px-3 py-6 text-xs text-[#8A867E] text-center leading-relaxed">
+          你的历史问答对话会自动保存在这里。
+        </p>
+      ) : (
+        chats.map((chat) => {
+          const isSelected = chat.id === activeChatId;
+          return (
+            <div
+              key={chat.id}
+              className={`group flex items-center justify-between rounded-lg transition-colors ${
+                isSelected
+                  ? 'bg-white border border-[#E5E2DC] text-[#1B4332]'
+                  : 'border border-transparent text-[#3E3C38] hover:bg-[#F2F0EB]'
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectChat(chat.id);
+                  setInspectedCitation(null);
+                  setShowMobileThreads(false);
+                }}
+                className="flex-1 min-w-0 text-left px-3 py-2 cursor-pointer"
+              >
+                <p
+                  className={`text-xs truncate ${
+                    isSelected ? 'font-semibold' : 'font-medium'
+                  }`}
+                >
+                  {chat.title}
+                </p>
+                <p className="text-[11px] text-[#7A766F] font-mono tabular-nums mt-0.5">
+                  {chat.scopeCollection === 'all' ? '全部笔记' : chat.scopeCollection} ·{' '}
+                  {chat.messageCount} 条消息
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => void onDeleteChat(chat.id)}
+                aria-label={`删除对话 ${chat.title}`}
+                className="opacity-0 group-hover:opacity-100 p-1.5 mr-1 text-[#8A867E] hover:text-[#B91C1C] transition-opacity cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden bg-[#FAF9F6]">
-      {/* Thread History Column */}
-      <aside className="hidden xl:flex w-60 shrink-0 border-r border-[#E5E2DC] bg-[#FAF9F6] flex-col min-h-0">
+    <div className="flex-1 flex min-h-0 overflow-hidden bg-[#FAF9F6] relative">
+      {/* Desktop Thread History Column */}
+      <aside className="hidden xl:flex w-64 shrink-0 border-r border-[#E5E2DC] bg-[#FAF9F6] flex-col min-h-0">
         <div className="p-3.5 border-b border-[#E5E2DC] flex items-center justify-between">
-          <span className="text-xs font-semibold text-[#5E5B56]">Threads</span>
+          <span className="text-xs font-semibold text-[#5E5B56]">历史问答对话 ({chats.length})</span>
           <button
             type="button"
             onClick={() => {
@@ -182,61 +237,36 @@ export function AskWorkspace({
             className="inline-flex items-center gap-1 text-xs font-medium text-[#1B4332] hover:text-[#2D6A4F] cursor-pointer whitespace-nowrap"
           >
             <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span>New</span>
+            <span>新对话</span>
           </button>
         </div>
-
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {chats.length === 0 ? (
-            <p className="px-3 py-6 text-xs text-[#8A867E] text-center leading-relaxed">
-              Your Q&amp;A threads will be saved here automatically.
-            </p>
-          ) : (
-            chats.map((chat) => {
-              const isSelected = chat.id === activeChatId;
-              return (
-                <div
-                  key={chat.id}
-                  className={`group flex items-center justify-between rounded-lg transition-colors ${
-                    isSelected
-                      ? 'bg-white border border-[#E5E2DC] text-[#1B4332]'
-                      : 'border border-transparent text-[#3E3C38] hover:bg-[#F2F0EB]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectChat(chat.id);
-                      setInspectedCitation(null);
-                    }}
-                    className="flex-1 min-w-0 text-left px-3 py-2 cursor-pointer"
-                  >
-                    <p
-                      className={`text-xs truncate ${
-                        isSelected ? 'font-semibold' : 'font-medium'
-                      }`}
-                    >
-                      {chat.title}
-                    </p>
-                    <p className="text-[11px] text-[#7A766F] font-mono tabular-nums mt-0.5">
-                      {chat.scopeCollection === 'all' ? 'All notes' : chat.scopeCollection} ·{' '}
-                      {chat.messageCount} msgs
-                    </p>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteChat(chat.id)}
-                    aria-label={`Delete thread ${chat.title}`}
-                    className="opacity-0 group-hover:opacity-100 p-1.5 mr-1 text-[#8A867E] hover:text-[#B91C1C] transition-opacity cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              );
-            })
-          )}
-        </div>
+        {renderThreadList()}
       </aside>
+
+      {/* Mobile / Tablet Thread History Drawer */}
+      {showMobileThreads && (
+        <div className="fixed inset-0 z-40 xl:hidden flex">
+          <div
+            className="fixed inset-0 bg-[#1A1918]/30"
+            onClick={() => setShowMobileThreads(false)}
+          />
+          <aside className="relative z-10 w-72 h-full bg-[#FAF9F6] border-r border-[#E5E2DC] flex flex-col">
+            <div className="p-3.5 border-b border-[#E5E2DC] flex items-center justify-between">
+              <span className="text-xs font-semibold text-[#1A1918]">
+                历史问答对话 ({chats.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowMobileThreads(false)}
+                className="p-1 text-[#5E5B56] hover:text-[#1A1918] rounded cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {renderThreadList()}
+          </aside>
+        </div>
+      )}
 
       {/* Primary Conversation Canvas */}
       <div className="flex-1 flex flex-col min-w-0 bg-white">
@@ -244,13 +274,13 @@ export function AskWorkspace({
         <div className="px-6 py-3 border-b border-[#E5E2DC] bg-[#FAF9F6]/70 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 flex-wrap">
             <label className="inline-flex items-center gap-2 text-xs text-[#5E5B56]">
-              <span>Scope:</span>
+              <span>检索范围:</span>
               <select
                 value={scopeCollection}
                 onChange={(e) => setScopeCollection(e.target.value)}
                 className="text-xs font-medium text-[#1A1918] bg-white border border-[#E5E2DC] rounded-md px-2.5 py-1 focus:outline-none focus:border-[#1B4332]"
               >
-                <option value="all">All Notes ({notes.length})</option>
+                <option value="all">全部知识笔记 ({notes.length})</option>
                 {collections.map((c) => (
                   <option key={c} value={c}>
                     {c}
@@ -269,7 +299,7 @@ export function AskWorkspace({
                     : 'text-[#5E5B56] hover:text-[#1A1918]'
                 }`}
               >
-                Notes only
+                严格基于笔记 (防幻觉)
               </button>
               <button
                 type="button"
@@ -280,22 +310,31 @@ export function AskWorkspace({
                     : 'text-[#5E5B56] hover:text-[#1A1918]'
                 }`}
               >
-                Notes + general
+                笔记 + AI 通用知识
               </button>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              onSelectChat(null);
-              setInspectedCitation(null);
-            }}
-            className="xl:hidden inline-flex items-center gap-1.5 text-xs font-medium text-[#1B4332] hover:text-[#2D6A4F] cursor-pointer whitespace-nowrap"
-          >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span>New Thread</span>
-          </button>
+          <div className="xl:hidden flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowMobileThreads(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#3E3C38] bg-white border border-[#D5D1C8] rounded-md hover:border-[#1B4332] cursor-pointer whitespace-nowrap"
+            >
+              <span>历史对话 ({chats.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onSelectChat(null);
+                setInspectedCitation(null);
+              }}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#1B4332] hover:text-[#2D6A4F] cursor-pointer whitespace-nowrap"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>新对话</span>
+            </button>
+          </div>
         </div>
 
         {/* Message Stream */}
@@ -309,14 +348,12 @@ export function AskWorkspace({
             ) : messages.length === 0 ? (
               <div className="py-10">
                 <h1 className="font-editorial text-3xl font-semibold text-[#1A1918] mb-3">
-                  Ask your knowledge base
+                  向你的私人知识库提问 (Ask KnowledgeBot)
                 </h1>
                 <p className="text-sm text-[#5E5B56] leading-relaxed max-w-xl mb-8">
                   {notes.length > 0
-                    ? `Search across ${notes.length} saved ${
-                        notes.length === 1 ? 'note' : 'notes'
-                      } and uploaded documents using natural language. Every claim backed by your library includes clickable inline citations.`
-                    : 'Add markdown notes or upload documents (<15MB) first so KnowledgeBot has personal context to cite.'}
+                    ? `当前可在 ${notes.length} 篇已保存的知识笔记与上传附件中进行混合语义检索（RAG）。每一条回答都会附带可点击的原文引用角标 [1]、[2]。`
+                    : '请先添加 Markdown 笔记或上传文档（<15MB），以便 AI 能够基于你的个人知识库进行检索与引用。'}
                 </p>
 
                 {notes.length === 0 ? (
@@ -326,11 +363,11 @@ export function AskWorkspace({
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors cursor-pointer"
                   >
                     <BookOpen className="w-4 h-4" />
-                    <span>Open Notes Library</span>
+                    <span>前往创建第一篇笔记</span>
                   </button>
                 ) : (
                   <div className="space-y-2.5">
-                    <p className="text-xs font-semibold text-[#5E5B56]">Suggested questions</p>
+                    <p className="text-xs font-semibold text-[#5E5B56]">💡 推荐提问（点击直接提问）：</p>
                     <div className="grid grid-cols-1 gap-2">
                       {suggestedPrompts.map((prompt) => (
                         <button
@@ -407,7 +444,7 @@ export function AskWorkspace({
                         {msg.citations.length > 0 && (
                           <div className="mt-5 pt-4 border-t border-[#E5E2DC]/70">
                             <p className="text-xs font-semibold text-[#5E5B56] mb-2">
-                              Cited Sources ({msg.citations.length})
+                              引用笔记来源 ({msg.citations.length} 处 · 点击查看原文段落)
                             </p>
                             <div className="space-y-1.5">
                               {msg.citations.map((cit) => {
@@ -444,7 +481,7 @@ export function AskWorkspace({
                                       )}
                                     </div>
                                     <span className="font-mono text-[11px] tabular-nums text-[#5E5B56] shrink-0">
-                                      {Math.round(cit.score * 100)}% match
+                                      匹配度 {Math.round(cit.score * 100)}%
                                     </span>
                                   </button>
                                 );
@@ -461,7 +498,7 @@ export function AskWorkspace({
                   <div className="space-y-2.5 py-2">
                     <div className="text-xs font-semibold text-[#1B4332]">KnowledgeBot</div>
                     <p className="text-sm text-[#5E5B56]">
-                      Searching indexed passages and synthesizing cited answer…
+                      正在检索相关知识切片并生成带引用的回答…
                     </p>
                   </div>
                 )}
@@ -493,21 +530,21 @@ export function AskWorkspace({
                     void handleSubmit(e);
                   }
                 }}
-                placeholder="Ask a question about your notes or uploaded documents…"
+                placeholder="输入问题检索你的笔记或上传文档（按 Enter 发送，Shift+Enter 换行）…"
                 className="flex-1 px-2.5 py-1.5 text-sm text-[#1A1918] placeholder:text-[#8A867E] bg-transparent resize-none focus:outline-none max-h-36"
               />
               <button
                 type="submit"
                 disabled={sending || !question.trim()}
-                aria-label="Send question"
+                aria-label="发送提问"
                 className="p-2.5 bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-40 text-white rounded-lg transition-colors shrink-0 cursor-pointer"
               >
                 <ArrowUp className="w-4 h-4" />
               </button>
             </div>
             <p className="mt-2 text-[11px] text-[#7A766F] flex items-center justify-between">
-              <span>Press Enter to ask · Shift+Enter for newline</span>
-              <span>Hybrid Semantic + Keyword RAG · Clickable Citations</span>
+              <span>Enter 发送提问 · Shift+Enter 换行</span>
+              <span>混合向量 + 关键词 RAG 检索 · 点击 [1] 角标可查看原文</span>
             </p>
           </form>
         </div>
@@ -518,12 +555,12 @@ export function AskWorkspace({
         <aside className="w-80 lg:w-[340px] shrink-0 border-l border-[#E5E2DC] bg-[#F2F0EB] flex flex-col min-h-0">
           <div className="px-5 py-4 border-b border-[#E5E2DC] flex items-center justify-between">
             <span className="text-xs font-semibold text-[#1B4332] font-mono">
-              Source [{inspectedCitation.index}]
+              引用来源 [{inspectedCitation.index}]
             </span>
             <button
               type="button"
               onClick={() => setInspectedCitation(null)}
-              aria-label="Close source drawer"
+              aria-label="关闭引用详情"
               className="p-1 text-[#5E5B56] hover:text-[#1A1918] rounded cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -536,15 +573,14 @@ export function AskWorkspace({
                 {inspectedCitation.noteTitle}
               </h3>
               <p className="text-xs text-[#5E5B56] font-mono tabular-nums">
-                {inspectedCitation.collection} · {Math.round(inspectedCitation.score * 100)}%
-                relevance
+                分类：{inspectedCitation.collection} · 相关度 {Math.round(inspectedCitation.score * 100)}%
               </p>
             </div>
 
             {inspectedCitation.attachments && inspectedCitation.attachments.length > 0 && (
               <div className="p-3.5 bg-white border border-[#E5E2DC] rounded-lg space-y-2">
                 <p className="text-xs font-semibold text-[#5E5B56]">
-                  Attached Document Reference
+                  关联原始附件
                 </p>
                 {inspectedCitation.attachments.map((att) => (
                   <div
@@ -560,7 +596,7 @@ export function AskWorkspace({
                       className="inline-flex items-center gap-1 text-[#1B4332] hover:underline shrink-0 cursor-pointer"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Download</span>
+                      <span>下载</span>
                     </button>
                   </div>
                 ))}
@@ -568,7 +604,7 @@ export function AskWorkspace({
             )}
 
             <div className="p-4 bg-white border border-[#E5E2DC] rounded-lg">
-              <p className="text-xs font-semibold text-[#5E5B56] mb-2">Matched Passage</p>
+              <p className="text-xs font-semibold text-[#5E5B56] mb-2">命中的原文片段</p>
               <p className="text-sm text-[#1A1918] leading-relaxed whitespace-pre-wrap">
                 {inspectedCitation.excerpt}
               </p>
@@ -581,7 +617,7 @@ export function AskWorkspace({
               onClick={() => onOpenNote(inspectedCitation.noteId)}
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors cursor-pointer"
             >
-              <span>Open Full Note in Editor</span>
+              <span>在笔记编辑器中打开全文</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
           </div>

@@ -75,6 +75,10 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
   const [pushingDigest, setPushingDigest] = useState(false);
   const [digestPreviewMessages, setDigestPreviewMessages] = useState<string[] | null>(null);
 
+  // Task search & collapsible help state
+  const [taskSearchQuery, setTaskSearchQuery] = useState('');
+  const [showBotHelp, setShowBotHelp] = useState(false);
+
   const syncCounts = useCallback(
     (nextTasks: ProjectTaskItem[]) => {
       if (onCountChange) {
@@ -316,14 +320,39 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
     }
   };
 
+  const searchLower = taskSearchQuery.trim().toLowerCase();
+
   const pendingTasks = useMemo(
-    () => tasks.filter((t) => t.status === 'pending'),
-    [tasks]
+    () =>
+      tasks.filter((t) => {
+        if (t.status !== 'pending') return false;
+        if (!searchLower) return true;
+        return (
+          t.title.toLowerCase().includes(searchLower) ||
+          (t.projectName || '').toLowerCase().includes(searchLower) ||
+          (t.displayCode || '').toLowerCase().includes(searchLower)
+        );
+      }),
+    [tasks, searchLower]
   );
 
   const completedTasks = useMemo(
-    () => tasks.filter((t) => t.status === 'completed'),
-    [tasks]
+    () =>
+      tasks.filter((t) => {
+        if (t.status !== 'completed') return false;
+        if (!searchLower) return true;
+        return (
+          t.title.toLowerCase().includes(searchLower) ||
+          (t.projectName || '').toLowerCase().includes(searchLower) ||
+          (t.displayCode || '').toLowerCase().includes(searchLower)
+        );
+      }),
+    [tasks, searchLower]
+  );
+
+  const timedPendingCount = useMemo(
+    () => pendingTasks.filter((t) => Boolean(t.dueDate || t.dueTime)).length,
+    [pendingTasks]
   );
 
   // Group pending tasks by project
@@ -355,11 +384,11 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
     <div className="flex-1 overflow-y-auto bg-[#FAF9F6] px-6 lg:px-10 py-8">
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Header Bar */}
-        <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#E5E2DC]">
+        <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#E5E2DC]">
           <div>
-            <div className="flex items-center gap-2.5 mb-2">
+            <div className="flex items-center gap-2.5 mb-1.5">
               <h1 className="font-editorial text-3xl font-semibold text-[#1A1918]">
-                Work Projects To-Do (工作项目看板)
+                工作项目待办 (Work Projects)
               </h1>
               <span className="px-2.5 py-0.5 text-xs font-mono font-semibold text-[#1B4332] bg-[#EEF4F0] border border-[#D4E4DA] rounded-md">
                 Bot #3 · /0 全部 · /1 单项目
@@ -394,6 +423,34 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>刷新</span>
             </button>
+          </div>
+        </div>
+
+        {/* 4-Card KPI Summary Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+            <p className="text-xs text-[#5E5B56] mb-1">🗂️ 活跃工作项目</p>
+            <p className="font-editorial text-2xl font-semibold tabular-nums text-[#1A1918]">
+              {projects.length}
+            </p>
+          </div>
+          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+            <p className="text-xs text-[#5E5B56] mb-1">📋 未完成项目待办</p>
+            <p className="font-editorial text-2xl font-semibold tabular-nums text-[#1A1918]">
+              {pendingTasks.length}
+            </p>
+          </div>
+          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+            <p className="text-xs text-[#5E5B56] mb-1">⏰ 带截止时间待办</p>
+            <p className="font-editorial text-2xl font-semibold tabular-nums text-[#B45309]">
+              {timedPendingCount}
+            </p>
+          </div>
+          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+            <p className="text-xs text-[#5E5B56] mb-1">✅ 已完成项目待办</p>
+            <p className="font-editorial text-2xl font-semibold tabular-nums text-[#1B4332]">
+              {completedTasks.length}
+            </p>
           </div>
         </div>
 
@@ -457,35 +514,45 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
               </h2>
             </div>
 
-            <div className="flex items-center gap-1 bg-[#F2F0EB] p-1 rounded-lg text-xs">
+            <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setInputMode('natural')}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                  inputMode === 'natural'
-                    ? 'bg-white text-[#1B4332] font-semibold'
-                    : 'text-[#5E5B56] hover:text-[#1A1918]'
-                }`}
+                onClick={() => setShowBotHelp((prev) => !prev)}
+                className="text-xs font-medium text-[#1B4332] hover:underline cursor-pointer"
               >
-                AI 自然语言识别
+                {showBotHelp ? '收起 Telegram 指令说明 ▲' : '💡 查看 Telegram 指令说明 ▼'}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setInputMode('manual');
-                  if (!manualProjectName && projects.length > 0) {
-                    const current = projects.find((p) => p.id === selectedProjectId);
-                    setManualProjectName(current ? current.name : projects[0].name);
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
-                  inputMode === 'manual'
-                    ? 'bg-white text-[#1B4332] font-semibold'
-                    : 'text-[#5E5B56] hover:text-[#1A1918]'
-                }`}
-              >
-                手动指定字段
-              </button>
+
+              <div className="flex items-center gap-1 bg-[#F2F0EB] p-1 rounded-lg text-xs">
+                <button
+                  type="button"
+                  onClick={() => setInputMode('natural')}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                    inputMode === 'natural'
+                      ? 'bg-white text-[#1B4332] font-semibold'
+                      : 'text-[#5E5B56] hover:text-[#1A1918]'
+                  }`}
+                >
+                  AI 自然语言识别
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInputMode('manual');
+                    if (!manualProjectName && projects.length > 0) {
+                      const current = projects.find((p) => p.id === selectedProjectId);
+                      setManualProjectName(current ? current.name : projects[0].name);
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                    inputMode === 'manual'
+                      ? 'bg-white text-[#1B4332] font-semibold'
+                      : 'text-[#5E5B56] hover:text-[#1A1918]'
+                  }`}
+                >
+                  手动指定字段
+                </button>
+              </div>
             </div>
           </div>
 
@@ -510,6 +577,26 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs text-[#5E5B56]">
+                {projects.length > 0 && (
+                  <>
+                    <span>点击项目名带入前缀：</span>
+                    {projects.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() =>
+                          setNaturalInput((prev) =>
+                            prev.trim() ? `${prev.trim()} ${p.name} ` : `${p.name} `
+                          )
+                        }
+                        className="px-2 py-0.5 font-mono text-[11px] font-semibold text-[#1B4332] bg-[#EEF4F0] hover:bg-[#DCE9E1] rounded cursor-pointer"
+                      >
+                        +{p.name}
+                      </button>
+                    ))}
+                    <span className="text-[#D5D1C8]">|</span>
+                  </>
+                )}
                 <span>快捷示例：</span>
                 <button
                   type="button"
@@ -682,16 +769,18 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
             )}
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-[#5E5B56]">
-            {malaysiaTime && (
-              <span className="font-mono tabular-nums">
-                MYT {malaysiaTime.dateStr} {malaysiaTime.timeStr}
-              </span>
-            )}
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#5E5B56]">
+            <input
+              type="text"
+              value={taskSearchQuery}
+              onChange={(e) => setTaskSearchQuery(e.target.value)}
+              placeholder="搜索任务或编号 (#1-1)…"
+              className="px-3 py-1.5 text-xs bg-white border border-[#D5D1C8] rounded-lg text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
+            />
             <button
               type="button"
               onClick={() => setShowCompleted((v) => !v)}
-              className="text-xs font-medium text-[#1B4332] hover:underline cursor-pointer"
+              className="text-xs font-medium text-[#1B4332] hover:underline cursor-pointer whitespace-nowrap"
             >
               {showCompleted
                 ? `隐藏已完成 (${completedTasks.length})`
@@ -1052,45 +1141,56 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
           </div>
         )}
 
-        {/* Telegram Bot #3 Command Reference Footer */}
-        <section className="bg-white border border-[#E5E2DC] rounded-xl p-5 space-y-3">
-          <div className="flex items-center gap-2">
-            <Clock className="w-4 h-4 text-[#1B4332]" />
-            <h3 className="text-sm font-semibold text-[#1A1918]">
-              Telegram Bot #3 (Project To-Do Bot) 快捷指令说明
-            </h3>
+        {/* Collapsible Telegram Bot #3 Command Reference Footer */}
+        <section className="bg-white border border-[#E5E2DC] rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[#1B4332]" />
+              <h3 className="text-sm font-semibold text-[#1A1918]">
+                Telegram Bot #3 (Project To-Do Bot) 快捷指令说明
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowBotHelp((prev) => !prev)}
+              className="text-xs font-medium text-[#1B4332] hover:underline cursor-pointer"
+            >
+              {showBotHelp ? '收起说明 ▲' : '展开查看 ▼'}
+            </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-[#3E3C38]">
-            <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-1">
-              <p className="font-semibold text-[#1A1918]">1. 一句话新增多个待办</p>
-              <code className="font-mono text-[11px] text-[#1B4332] block">
-                b2c 查看 themepark 问题。b2c 查看 comp room 问题，明天12点。
-              </code>
-              <p className="text-[11px] text-[#5E5B56]">
-                自动识别项目名 <code className="font-mono">b2c</code>，未提时间的作为纯清单，提到时间的自动设闹钟。
-              </p>
-            </div>
+          {showBotHelp && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs text-[#3E3C38] pt-1">
+              <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-1">
+                <p className="font-semibold text-[#1A1918]">1. 一句话新增多个待办</p>
+                <code className="font-mono text-[11px] text-[#1B4332] block">
+                  b2c 查看 themepark 问题。b2c 查看 comp room 问题，明天12点。
+                </code>
+                <p className="text-[11px] text-[#5E5B56]">
+                  自动识别项目名 <code className="font-mono">b2c</code>，未提时间的作为纯清单，提到时间的自动设闹钟。
+                </p>
+              </div>
 
-            <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-1">
-              <p className="font-semibold text-[#1A1918]">2. 按项目 ID 查看待办 (/1, /0)</p>
-              <code className="font-mono text-[11px] text-[#1B4332] block">
-                /1 (查项目#1) · /2 (查项目#2) · /0 (全部项目，1个项目1条Message)
-              </code>
-              <p className="text-[11px] text-[#5E5B56]">
-                每天早上 <strong>08:00</strong> 也会自动按 <code className="font-mono">/0</code> 格式推送所有未完成项目待办。
-              </p>
-            </div>
+              <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-1">
+                <p className="font-semibold text-[#1A1918]">2. 按项目 ID 查看待办 (/1, /0)</p>
+                <code className="font-mono text-[11px] text-[#1B4332] block">
+                  /1 (查项目#1) · /2 (查项目#2) · /0 (全部项目，1个项目1条Message)
+                </code>
+                <p className="text-[11px] text-[#5E5B56]">
+                  每天早上 <strong>08:00</strong> 也会自动按 <code className="font-mono">/0</code> 格式推送所有未完成项目待办。
+                </p>
+              </div>
 
-            <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-1">
-              <p className="font-semibold text-[#1A1918]">3. 完成 / 修改 / 删除指定待办</p>
-              <code className="font-mono text-[11px] text-[#1B4332] block">
-                /done 1-1 · /edit 1-2 明天15:00 · /delete 1-1
-              </code>
-              <p className="text-[11px] text-[#5E5B56]">
-                也支持 <code className="font-mono">/p1_done 1</code> 或中文 <code className="font-mono">完成 1-1</code>、<code className="font-mono">修改 1-2 无截止</code>。
-              </p>
+              <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-1">
+                <p className="font-semibold text-[#1A1918]">3. 完成 / 修改 / 删除指定待办</p>
+                <code className="font-mono text-[11px] text-[#1B4332] block">
+                  /done 1-1 · /edit 1-2 明天15:00 · /delete 1-1
+                </code>
+                <p className="text-[11px] text-[#5E5B56]">
+                  也支持 <code className="font-mono">/p1_done 1</code> 或中文 <code className="font-mono">完成 1-1</code>、<code className="font-mono">修改 1-2 无截止</code>。
+                </p>
+              </div>
             </div>
-          </div>
+          )}
         </section>
       </div>
     </div>

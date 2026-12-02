@@ -558,18 +558,18 @@ export default function App() {
 
   const breadcrumbTrail =
     activeView === 'ask'
-      ? ['KnowledgeBot', 'Ask KnowledgeBot']
+      ? ['KnowledgeBot', 'AI 知识库问答']
       : activeView === 'reminders'
-      ? ['KnowledgeBot', 'Reminders (UTC+8)']
+      ? ['KnowledgeBot', '个人日程提醒 (UTC+8)']
       : activeView === 'projects'
-      ? ['KnowledgeBot', 'Work Projects To-Do (Bot #3)']
+      ? ['KnowledgeBot', '工作项目待办 (Project Bot #3)']
       : activeView === 'telegram'
-      ? ['KnowledgeBot', 'Telegram Bot']
+      ? ['KnowledgeBot', 'Telegram 4-Bot 机器人中心']
       : activeView === 'settings'
-      ? ['KnowledgeBot', 'Settings (AI & Bots)']
+      ? ['KnowledgeBot', '系统与 AI 设置']
       : selectedCollection === 'all'
-      ? ['KnowledgeBot', 'All Notes']
-      : ['KnowledgeBot', 'Collections', selectedCollection];
+      ? ['KnowledgeBot', '全部知识笔记']
+      : ['KnowledgeBot', '笔记分类', selectedCollection];
 
   return (
     <div className="h-screen w-screen overflow-hidden bg-[#FAF9F6] text-[#1A1918] flex">
@@ -594,13 +594,13 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        {/* Contextual Workspace Header (Breadcrumb + Database Badge + Single Primary Action) */}
+        {/* Contextual Workspace Header (Breadcrumb + Database Badge + Contextual Primary Action) */}
         <header className="h-16 shrink-0 px-5 lg:px-7 border-b border-[#E5E2DC] bg-[#FAF9F6] flex items-center justify-between gap-6">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation"
+              aria-label="打开导航菜单"
               className="lg:hidden p-2 -ml-2 text-[#5E5B56] hover:text-[#1A1918] rounded-lg cursor-pointer"
             >
               <Menu className="w-5 h-5" />
@@ -624,31 +624,63 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono text-[#1B4332] bg-[#EEF4F0] border border-[#D4E4DA] rounded-md">
               <Database className="w-3 h-3" />
               <span>
-                {databaseInfo?.postgresConnected ? 'PostgreSQL' : 'Local DB / PG Ready'}
+                {databaseInfo?.postgresConnected ? 'PostgreSQL 已连接' : '本地持久化存储'}
               </span>
             </div>
 
-            {activeView === 'ask' ? (
+            {activeView === 'ask' && (
               <button
                 type="button"
                 onClick={() => setActiveChatId(null)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <MessageSquarePlus className="w-3.5 h-3.5" />
-                <span>New Thread</span>
+                <span>开启新对话</span>
               </button>
-            ) : (
+            )}
+
+            {activeView === 'notes' && (
               <button
                 type="button"
                 onClick={() => void handleCreateNote()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>New Note</span>
+                <span>新建笔记</span>
+              </button>
+            )}
+
+            {activeView === 'telegram' && (
+              <button
+                type="button"
+                onClick={() => setActiveView('settings')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>配置 Bot Token</span>
+              </button>
+            )}
+
+            {activeView === 'settings' && (
+              <button
+                type="button"
+                onClick={() => setActiveView('telegram')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1B4332] bg-white hover:bg-[#F2F0EB] border border-[#D5D1C8] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>前往 Telegram 配对中心</span>
+              </button>
+            )}
+
+            {(activeView === 'reminders' || activeView === 'projects') && (
+              <button
+                type="button"
+                onClick={() => setActiveView('telegram')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#3E3C38] bg-white hover:bg-[#F2F0EB] border border-[#D5D1C8] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <span>Telegram 绑定状态</span>
               </button>
             )}
           </div>
@@ -714,6 +746,7 @@ export default function App() {
             notes={notes}
             onOpenNote={handleOpenNoteById}
             onNotify={showToast}
+            onOpenSettings={() => setActiveView('settings')}
             onSyncFromTelegram={async () => {
               await pullPendingTelegramSync();
             }}

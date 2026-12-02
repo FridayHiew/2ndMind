@@ -98,24 +98,9 @@ export function Sidebar({
 
       {/* Primary Workspace Navigation */}
       <div className="p-3 space-y-1">
-        <button
-          type="button"
-          onClick={() => {
-            onSelectView('ask');
-            onCloseMobile();
-          }}
-          className={`w-full flex items-center justify-between px-3 py-2 text-sm rounded-lg transition-colors cursor-pointer ${
-            activeView === 'ask'
-              ? 'bg-white text-[#1B4332] font-semibold border border-[#E5E2DC]'
-              : 'text-[#3E3C38] hover:bg-[#E9E6DE]/70 font-medium border border-transparent'
-          }`}
-        >
-          <span className="flex items-center gap-2.5 truncate">
-            <MessageSquareText className="w-4 h-4 shrink-0" />
-            <span className="truncate">Ask KnowledgeBot</span>
-          </span>
-        </button>
-
+        <div className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[#8A867E]">
+          核心工作区
+        </div>
         <button
           type="button"
           onClick={() => {
@@ -131,9 +116,27 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2.5 truncate">
             <BookOpen className="w-4 h-4 shrink-0" />
-            <span className="truncate">All Notes</span>
+            <span className="truncate">全部知识笔记</span>
           </span>
           <span className="font-mono text-xs tabular-nums text-[#5E5B56]">{totalNotes}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onSelectView('ask');
+            onCloseMobile();
+          }}
+          className={`w-full flex items-center justify-between px-3 py-2 text-sm rounded-lg transition-colors cursor-pointer ${
+            activeView === 'ask'
+              ? 'bg-white text-[#1B4332] font-semibold border border-[#E5E2DC]'
+              : 'text-[#3E3C38] hover:bg-[#E9E6DE]/70 font-medium border border-transparent'
+          }`}
+        >
+          <span className="flex items-center gap-2.5 truncate">
+            <MessageSquareText className="w-4 h-4 shrink-0" />
+            <span className="truncate">AI 知识库问答</span>
+          </span>
         </button>
 
         <button
@@ -150,10 +153,10 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2.5 truncate">
             <BellRing className="w-4 h-4 shrink-0" />
-            <span className="truncate">Reminders</span>
+            <span className="truncate">个人日程提醒</span>
           </span>
           {pendingRemindersCount > 0 && (
-            <span className="font-mono text-xs tabular-nums text-[#1B4332] font-semibold">
+            <span className="px-1.5 py-0.5 rounded bg-[#EEF4F0] font-mono text-xs tabular-nums text-[#1B4332] font-semibold">
               {pendingRemindersCount}
             </span>
           )}
@@ -173,14 +176,18 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2.5 truncate">
             <FolderKanban className="w-4 h-4 shrink-0" />
-            <span className="truncate">Work Projects</span>
+            <span className="truncate">工作项目待办</span>
           </span>
           {pendingProjectTasksCount > 0 && (
-            <span className="font-mono text-xs tabular-nums text-[#1B4332] font-semibold">
+            <span className="px-1.5 py-0.5 rounded bg-[#EEF4F0] font-mono text-xs tabular-nums text-[#1B4332] font-semibold">
               {pendingProjectTasksCount}
             </span>
           )}
         </button>
+
+        <div className="pt-2 px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-[#8A867E]">
+          连接与管理
+        </div>
 
         <button
           type="button"
@@ -196,7 +203,7 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2.5 truncate">
             <Send className="w-4 h-4 shrink-0" />
-            <span className="truncate">Telegram Bot</span>
+            <span className="truncate">Telegram 机器人</span>
           </span>
         </button>
 
@@ -214,23 +221,24 @@ export function Sidebar({
         >
           <span className="flex items-center gap-2.5 truncate">
             <Settings className="w-4 h-4 shrink-0" />
-            <span className="truncate">Settings (AI & Bots)</span>
+            <span className="truncate">系统与 AI 设置</span>
           </span>
         </button>
       </div>
 
       {/* Collections Directory */}
-      <div className="flex-1 overflow-y-auto px-3 pt-4 pb-3 border-t border-[#E5E2DC]/80">
+      <div className="flex-1 overflow-y-auto px-3 pt-3 pb-3 border-t border-[#E5E2DC]/80">
         <div className="flex items-center justify-between px-3 mb-2">
-          <span className="text-xs font-semibold text-[#5E5B56]">Collections</span>
+          <span className="text-xs font-semibold text-[#5E5B56]">笔记分类文件夹</span>
           <button
             type="button"
             onClick={() => setAddingCollection((v) => !v)}
-            title="New collection"
-            aria-label="Add collection"
-            className="p-1 text-[#5E5B56] hover:text-[#1B4332] rounded transition-colors cursor-pointer"
+            title="新建分类文件夹"
+            aria-label="新建分类文件夹"
+            className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-[#1B4332] hover:bg-[#E9E6DE] rounded transition-colors cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-3 h-3" />
+            <span>新建</span>
           </button>
         </div>
 
@@ -242,7 +250,7 @@ export function Sidebar({
                 value={newCollectionName}
                 onChange={(e) => setNewCollectionName(e.target.value)}
                 maxLength={60}
-                placeholder="Collection name…"
+                placeholder="输入分类名称…"
                 autoFocus
                 className="w-full min-w-0 px-2.5 py-1.5 text-xs bg-white border border-[#D5D1C8] rounded-md text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
               />
@@ -251,7 +259,7 @@ export function Sidebar({
                 disabled={savingCollection || !newCollectionName.trim()}
                 className="px-2.5 py-1.5 text-xs font-medium bg-[#1B4332] text-white rounded-md hover:bg-[#2D6A4F] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Add
+                添加
               </button>
             </div>
           </form>
@@ -288,7 +296,7 @@ export function Sidebar({
                     <button
                       type="button"
                       onClick={() => void onDeleteCollection(col)}
-                      title={`Remove empty collection ${col}`}
+                      title={`删除空分类 ${col}`}
                       aria-label={`Remove ${col}`}
                       className="opacity-0 group-hover:opacity-100 p-1 text-[#8A867E] hover:text-[#B91C1C] transition-opacity cursor-pointer"
                     >
@@ -306,7 +314,7 @@ export function Sidebar({
       {/* Quiet Semantic Index Readout */}
       <div className="px-4 py-3 border-t border-[#E5E2DC] text-xs text-[#5E5B56]">
         <div className="flex items-center justify-between mb-1">
-          <span className="font-medium text-[#3E3C38]">Search Index</span>
+          <span className="font-medium text-[#3E3C38]">RAG 检索索引</span>
           <button
             type="button"
             onClick={() => void onSyncIndex()}
@@ -314,11 +322,11 @@ export function Sidebar({
             className="inline-flex items-center gap-1 text-[#1B4332] hover:text-[#2D6A4F] font-medium disabled:opacity-50 cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className={`w-3 h-3 ${syncingIndex ? 'animate-spin' : ''}`} />
-            <span>{syncingIndex ? 'Syncing' : 'Sync'}</span>
+            <span>{syncingIndex ? '同步中' : '重建索引'}</span>
           </button>
         </div>
         <p className="font-mono text-[11px] tabular-nums text-[#5E5B56]">
-          {indexStats.noteCount} notes · {indexStats.chunkCount} passages
+          {indexStats.noteCount} 篇笔记 · {indexStats.chunkCount} 个语义切片
         </p>
       </div>
 
@@ -345,8 +353,8 @@ export function Sidebar({
         <button
           type="button"
           onClick={() => void onSignOut()}
-          title="Sign out"
-          aria-label="Sign out"
+          title="退出登录"
+          aria-label="退出登录"
           className="p-2 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#E9E6DE] rounded-lg transition-colors shrink-0 cursor-pointer"
         >
           <LogOut className="w-4 h-4" />

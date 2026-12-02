@@ -96,6 +96,11 @@ export function RemindersWorkspace({
   const [editRecurrence, setEditRecurrence] = useState<ReminderItem['recurrence']>('none');
   const [savingReminderEdit, setSavingReminderEdit] = useState(false);
 
+  // Filter & UI state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeTab, setActiveTab] = useState<'all' | 'today' | 'upcoming' | 'completed'>('all');
+  const [showHelpRules, setShowHelpRules] = useState(false);
+
   const loadReminders = async () => {
     setLoading(true);
     try {
@@ -329,12 +334,17 @@ export function RemindersWorkspace({
     malaysiaTime?.dateStr || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
 
   const grouped = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     const overdue: ReminderItem[] = [];
     const today: ReminderItem[] = [];
     const upcomingByDate = new Map<string, ReminderItem[]>();
     const completed: ReminderItem[] = [];
+    let upcomingTotal = 0;
 
     for (const r of reminders) {
+      if (q && !r.title.toLowerCase().includes(q) && !r.dueDate.includes(q)) {
+        continue;
+      }
       if (r.status === 'completed') {
         completed.push(r);
         continue;
@@ -347,18 +357,20 @@ export function RemindersWorkspace({
         const list = upcomingByDate.get(r.dueDate) || [];
         list.push(r);
         upcomingByDate.set(r.dueDate, list);
+        upcomingTotal += 1;
       }
     }
 
     return {
       overdue,
       today,
+      upcomingTotal,
       upcomingEntries: Array.from(upcomingByDate.entries()).sort((a, b) =>
         a[0].localeCompare(b[0])
       ),
       completed,
     };
-  }, [reminders, todayDateStr]);
+  }, [reminders, todayDateStr, searchQuery]);
 
   const pendingNumberMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -643,17 +655,17 @@ export function RemindersWorkspace({
     <div className="flex-1 overflow-y-auto bg-[#FAF9F6] px-6 lg:px-10 py-8">
       <div className="max-w-5xl mx-auto space-y-6">
         {/* Header */}
-        <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#E5E2DC]">
+        <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#E5E2DC]">
           <div>
-            <h1 className="font-editorial text-3xl font-semibold text-[#1A1918] mb-2">
-              Smart Reminders (智能日程提醒)
+            <h1 className="font-editorial text-3xl font-semibold text-[#1A1918] mb-1.5">
+              个人日程提醒 (Smart Reminders)
             </h1>
             <p className="text-sm text-[#5E5B56] max-w-2xl leading-relaxed">
-              与 Telegram 实时同步（马来西亚时间 <code className="font-mono text-[#1B4332]">UTC+8</code>）。
-              支持<strong>双 Bot 架构（专属 Reminder Bot）</strong>、<strong>5分钟未回应自动追呼（最多重复3次）</strong>、<strong>贪睡延后 (Snooze +5分)</strong> 及自定义<strong>今日/明日待办提醒时间</strong>。
+              与 Telegram 实时双向同步（马来西亚时间 <code className="font-mono text-[#1B4332]">UTC+8</code>）。
+              支持自然语言添加、到点闹钟提醒、5 分钟未回应自动追呼（最多 3 次）与贪睡延后。
             </p>
             {malaysiaTime && (
-              <p className="text-xs font-mono text-[#1B4332] mt-1.5">
+              <p className="text-xs font-mono tabular-nums text-[#1B4332] mt-1.5">
                 当前马来西亚时间：{malaysiaTime.isoDisplay}
               </p>
             )}
@@ -690,7 +702,7 @@ export function RemindersWorkspace({
             >
               <BarChart3 className="w-3.5 h-3.5" />
               <span>
-                {pushingMode === 'weekly' ? '推送中…' : '📊 本周总结 & 下周预览'}
+                {pushingMode === 'weekly' ? '推送中…' : '本周总结 & 下周预览'}
               </span>
             </button>
             <button
@@ -705,65 +717,200 @@ export function RemindersWorkspace({
           </div>
         </div>
 
-        {/* 4 Active Rules + Custom Schedule Bar */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3.5">
-          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
-              <BellRing className="w-4 h-4" />
-              <span>快捷指令 1 · 2 · 3 · 0</span>
-            </div>
-            <p className="text-xs text-[#5E5B56] leading-relaxed">
-              在 Telegram 发送 <code className="font-mono">1</code>(今天)、<code className="font-mono">2</code>(明天)、<code className="font-mono">3</code>(后天)，或 <code className="font-mono">0</code>(未来7天分7条消息发送)；无任务显示<strong>暂时无待办</strong>。
+        {/* 4-Card KPI Summary Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+          <button
+            type="button"
+            onClick={() => setActiveTab('today')}
+            className={`text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer ${
+              activeTab === 'today'
+                ? 'border-[#1B4332] bg-[#EEF4F0]/40'
+                : 'border-[#E5E2DC] hover:border-[#C8C3B8]'
+            }`}
+          >
+            <p className="text-xs text-[#5E5B56] mb-1">🌅 今日待办 ({todayDateStr})</p>
+            <p className="font-editorial text-2xl font-semibold tabular-nums text-[#1A1918]">
+              {grouped.today.length}
             </p>
-          </div>
+          </button>
 
-          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
-              <Moon className="w-4 h-4" />
-              <span>仅闹钟响时显示 3 个按钮</span>
-            </div>
-            <p className="text-xs text-[#5E5B56] leading-relaxed">
-              只有<strong>闹钟响起时</strong>才显示 <code className="font-mono">[✅ 完成] [⏰ +5分钟] [⏰ +15分钟]</code>（不显示收到与删除）；平时列表仅提示 <code className="font-mono">/done</code> 与 <code className="font-mono">/delete</code>。
+          <button
+            type="button"
+            onClick={() => setActiveTab('all')}
+            className={`text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer ${
+              grouped.overdue.length > 0
+                ? 'border-[#F5D0C5] bg-[#FEF2F2]/50'
+                : 'border-[#E5E2DC] hover:border-[#C8C3B8]'
+            }`}
+          >
+            <p className="text-xs text-[#5E5B56] mb-1">⚠️ 逾期未完成</p>
+            <p
+              className={`font-editorial text-2xl font-semibold tabular-nums ${
+                grouped.overdue.length > 0 ? 'text-[#991B1B]' : 'text-[#1A1918]'
+              }`}
+            >
+              {grouped.overdue.length}
             </p>
-          </div>
+          </button>
 
-          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
-              <AlarmClock className="w-4 h-4" />
-              <span>提前5分钟 + 5分钟未回应追呼3次</span>
-            </div>
-            <p className="text-xs text-[#5E5B56] leading-relaxed">
-              特定时间任务提前5分钟提醒；若<strong>5分钟内没回应</strong>（未点完成或延后），每隔5分钟自动再提醒一次，<strong>重复3次后停止</strong>。
+          <button
+            type="button"
+            onClick={() => setActiveTab('upcoming')}
+            className={`text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer ${
+              activeTab === 'upcoming'
+                ? 'border-[#1B4332] bg-[#EEF4F0]/40'
+                : 'border-[#E5E2DC] hover:border-[#C8C3B8]'
+            }`}
+          >
+            <p className="text-xs text-[#5E5B56] mb-1">📅 未来日程安排</p>
+            <p className="font-editorial text-2xl font-semibold tabular-nums text-[#1A1918]">
+              {grouped.upcomingTotal}
             </p>
-          </div>
+          </button>
 
-          <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
-              <Clock className="w-4 h-4" />
-              <span>完成、修改 (/edit) 与删除</span>
-            </div>
-            <p className="text-xs text-[#5E5B56] leading-relaxed">
-              支持通过 <code className="font-mono">/edit &lt;编号&gt; &lt;新时间/新内容&gt;</code> 修改提醒，<code className="font-mono">/done &lt;编号&gt;</code> 完成任务，或 <code className="font-mono">/delete &lt;编号&gt;</code> 删除任务。
+          <button
+            type="button"
+            onClick={() => setActiveTab('completed')}
+            className={`text-left bg-white border rounded-xl p-4 transition-colors cursor-pointer ${
+              activeTab === 'completed'
+                ? 'border-[#1B4332] bg-[#EEF4F0]/40'
+                : 'border-[#E5E2DC] hover:border-[#C8C3B8]'
+            }`}
+          >
+            <p className="text-xs text-[#5E5B56] mb-1">✅ 已完成任务</p>
+            <p className="font-editorial text-2xl font-semibold tabular-nums text-[#1B4332]">
+              {grouped.completed.length}
             </p>
-          </div>
+          </button>
         </div>
+
+        {/* Natural-Language Quick Add Composer (Front & Center) */}
+        <section className="bg-white border border-[#E5E2DC] rounded-xl p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#1A1918]">
+              ✨ 快速添加提醒（支持自然语言自动识别日期、时间与重复周期）
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowHelpRules((prev) => !prev)}
+              className="text-xs font-medium text-[#1B4332] hover:underline cursor-pointer"
+            >
+              {showHelpRules ? '收起 Telegram 提醒规则 ▲' : '💡 查看 Telegram 快捷指令与闹钟规则 ▼'}
+            </button>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleAddNaturalReminder();
+            }}
+            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
+          >
+            <input
+              type="text"
+              value={naturalInput}
+              onChange={(e) => setNaturalInput(e.target.value)}
+              placeholder="直接输入，例如：提醒我1230吃饭 / 明天早上9点开会 / 每天早上8点吃药…"
+              className="flex-1 px-3.5 py-2.5 text-sm bg-[#FAF9F6] border border-[#D5D1C8] rounded-lg text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
+            />
+            <button
+              type="submit"
+              disabled={submitting || !naturalInput.trim()}
+              className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{submitting ? 'AI 解析中…' : '添加提醒'}</span>
+            </button>
+          </form>
+
+          {/* Quick Scenario Test Buttons */}
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <span className="text-xs text-[#5E5B56]">点击示例快速填入：</span>
+            <button
+              type="button"
+              onClick={() => void handleAddNaturalReminder('提醒我今天1230吃饭')}
+              disabled={submitting}
+              className="px-2.5 py-1 text-xs font-mono text-[#1B4332] bg-[#EEF4F0] hover:bg-[#DCE9E1] rounded-md cursor-pointer"
+            >
+              + “提醒我今天1230吃饭”
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAddNaturalReminder('每天早上9点提醒我吃药')}
+              disabled={submitting}
+              className="px-2.5 py-1 text-xs font-mono text-[#166534] bg-[#DCFCE7] hover:bg-[#BBF7D0] rounded-md cursor-pointer"
+            >
+              + “每天早上9点提醒我吃药” (🔁 周期重复)
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAddNaturalReminder('提醒我明天早上9点准备会议材料')}
+              disabled={submitting}
+              className="px-2.5 py-1 text-xs font-mono text-[#1B4332] bg-[#EEF4F0] hover:bg-[#DCE9E1] rounded-md cursor-pointer"
+            >
+              + “提醒我明天早上9点准备会议材料”
+            </button>
+          </div>
+        </section>
+
+        {/* Collapsible 4 Active Rules Guide */}
+        {showHelpRules && (
+          <div className="grid grid-cols-1 md:grid-cols-4 gap-3.5">
+            <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
+                <BellRing className="w-4 h-4" />
+                <span>快捷指令 1 · 2 · 3 · 0</span>
+              </div>
+              <p className="text-xs text-[#5E5B56] leading-relaxed">
+                在 Telegram 发送 <code className="font-mono">1</code>(今天)、<code className="font-mono">2</code>(明天)、<code className="font-mono">3</code>(后天)，或 <code className="font-mono">0</code>(未来7天分7条消息发送)；无任务显示<strong>暂时无待办</strong>。
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
+                <Moon className="w-4 h-4" />
+                <span>仅闹钟响时显示 3 个按钮</span>
+              </div>
+              <p className="text-xs text-[#5E5B56] leading-relaxed">
+                只有<strong>闹钟响起时</strong>才显示 <code className="font-mono">[✅ 完成] [⏰ +5分钟] [⏰ +15分钟]</code>；平时列表支持 <code className="font-mono">/done</code> 与 <code className="font-mono">/delete</code>。
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
+                <AlarmClock className="w-4 h-4" />
+                <span>提前5分钟 + 未回应追呼3次</span>
+              </div>
+              <p className="text-xs text-[#5E5B56] leading-relaxed">
+                特定时间任务提前5分钟提醒；若<strong>5分钟内没回应</strong>（未点完成或延后），每隔5分钟自动再提醒一次，<strong>重复3次后停止</strong>。
+              </p>
+            </div>
+
+            <div className="bg-white border border-[#E5E2DC] rounded-xl p-4">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#1B4332] mb-1">
+                <Clock className="w-4 h-4" />
+                <span>完成、修改 (/edit) 与删除</span>
+              </div>
+              <p className="text-xs text-[#5E5B56] leading-relaxed">
+                支持通过 <code className="font-mono">/edit &lt;编号&gt; &lt;新时间/新内容&gt;</code> 修改提醒，<code className="font-mono">/done &lt;编号&gt;</code> 完成任务，或 <code className="font-mono">/delete &lt;编号&gt;</code> 删除任务。
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* Custom Schedule Config Panel (Editable in Web or via Telegram Bot) */}
         <section className="bg-white border border-[#E5E2DC] rounded-xl p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#1A1918]">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[#1B4332]" />
-                <span>个人每日提醒时间表 (MYT UTC+8)：</span>
+                <span>每日自动推送时间 (MYT UTC+8)：</span>
               </span>
-              <span className="font-mono bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
+              <span className="font-mono tabular-nums bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
                 🌅 今日待办: {settings.todayDigestTimes.join(', ')}
               </span>
-              <span className="font-mono bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
+              <span className="font-mono tabular-nums bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
                 🌙 明日待办预告: {settings.tomorrowDigestTime}
-              </span>
-              <span className="text-[#7A766F]">
-                （也可直接在 Telegram 对 Bot 说：“今晚10点提醒我明日代办” 或 “今日代办改成8点半和12点半”）
               </span>
             </div>
             <button
@@ -771,7 +918,7 @@ export function RemindersWorkspace({
               onClick={() => setEditingSchedule((prev) => !prev)}
               className="px-3 py-1.5 text-xs font-medium text-[#1B4332] bg-[#FAF9F6] border border-[#D5D1C8] hover:border-[#1B4332] rounded-lg transition-colors cursor-pointer"
             >
-              {editingSchedule ? '收起设置' : '修改提醒时间'}
+              {editingSchedule ? '收起时间设置' : '修改推送时间'}
             </button>
           </div>
 
@@ -815,62 +962,6 @@ export function RemindersWorkspace({
           )}
         </section>
 
-        {/* Natural-Language Quick Add Composer */}
-        <section className="bg-white border border-[#E5E2DC] rounded-xl p-5 space-y-3">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleAddNaturalReminder();
-            }}
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
-          >
-            <input
-              type="text"
-              value={naturalInput}
-              onChange={(e) => setNaturalInput(e.target.value)}
-              placeholder="用自然语言输入提醒，例如：提醒我1230吃饭 / 提醒我这个星期3要做A / 明天早上9点开会…"
-              className="flex-1 px-3.5 py-2.5 text-sm bg-[#FAF9F6] border border-[#D5D1C8] rounded-lg text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
-            />
-            <button
-              type="submit"
-              disabled={submitting || !naturalInput.trim()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{submitting ? 'AI 解析中…' : '添加提醒'}</span>
-            </button>
-          </form>
-
-          {/* Quick Scenario Test Buttons */}
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="text-xs text-[#5E5B56]">一键测试你的场景：</span>
-            <button
-              type="button"
-              onClick={() => void handleAddNaturalReminder('提醒我今天1230吃饭')}
-              disabled={submitting}
-              className="px-2.5 py-1 text-xs font-mono text-[#1B4332] bg-[#EEF4F0] hover:bg-[#DCE9E1] rounded-md cursor-pointer"
-            >
-              + “提醒我今天1230吃饭”
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleAddNaturalReminder('每天早上9点提醒我吃药')}
-              disabled={submitting}
-              className="px-2.5 py-1 text-xs font-mono text-[#166534] bg-[#DCFCE7] hover:bg-[#BBF7D0] rounded-md cursor-pointer"
-            >
-              + “每天早上9点提醒我吃药” (🔁 周期重复)
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleAddNaturalReminder('提醒我明天早上9点准备会议材料')}
-              disabled={submitting}
-              className="px-2.5 py-1 text-xs font-mono text-[#1B4332] bg-[#EEF4F0] hover:bg-[#DCE9E1] rounded-md cursor-pointer"
-            >
-              + “提醒我明天早上9点准备会议材料”
-            </button>
-          </div>
-        </section>
-
         {lastPushPreview && (
           <div className="p-4 bg-[#EEF4F0]/70 border border-[#1B4332]/25 rounded-xl text-xs space-y-1.5">
             <div className="flex items-center justify-between">
@@ -889,10 +980,56 @@ export function RemindersWorkspace({
           </div>
         )}
 
+        {/* Filter Tabs & Search Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="inline-flex items-center bg-[#EAE7E0] p-1 rounded-lg">
+            {(
+              [
+                { id: 'all', label: `全部视图 (${grouped.overdue.length + grouped.today.length + grouped.upcomingTotal})` },
+                { id: 'today', label: `今日待办 (${grouped.today.length})` },
+                { id: 'upcoming', label: `未来日程 (${grouped.upcomingTotal})` },
+                { id: 'completed', label: `已完成 (${grouped.completed.length})` },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-3 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  activeTab === tab.id
+                    ? 'bg-white text-[#1A1918] font-semibold'
+                    : 'text-[#5E5B56] hover:text-[#1A1918]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2 min-w-[220px]">
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索提醒标题或日期 (YYYY-MM-DD)…"
+              className="w-full px-3 py-1.5 text-xs bg-white border border-[#D5D1C8] rounded-lg text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="text-xs text-[#5E5B56] hover:text-[#1A1918] whitespace-nowrap cursor-pointer"
+              >
+                清除
+              </button>
+            )}
+          </div>
+        </div>
+
         {/* Grouped Task Lists */}
         <div className="space-y-6">
           {/* 1. Overdue */}
-          {grouped.overdue.length > 0 && (
+          {(activeTab === 'all' || activeTab === 'today') && grouped.overdue.length > 0 && (
             <section className="space-y-2.5">
               <h2 className="font-editorial text-lg font-semibold text-[#991B1B] flex items-center gap-2">
                 <span>⚠️ 昨日及之前未完成 ({grouped.overdue.length})</span>
@@ -904,52 +1041,60 @@ export function RemindersWorkspace({
           )}
 
           {/* 2. Today */}
-          <section className="space-y-2.5">
-            <h2 className="font-editorial text-lg font-semibold text-[#1A1918] flex items-center gap-2">
-              <span>
-                🌅 今日待办 · {todayDateStr} ({getWeekdayCn(todayDateStr)}) ({grouped.today.length})
-              </span>
-            </h2>
-            {grouped.today.length > 0 ? (
-              <div className="space-y-2">
-                {grouped.today.map((item) => renderTaskRow(item))}
-              </div>
-            ) : (
-              <div className="p-5 bg-white border border-[#E5E2DC] rounded-xl text-xs text-[#5E5B56]">
-                今天 ({todayDateStr}) 暂无未完成待办。
-              </div>
-            )}
-          </section>
+          {(activeTab === 'all' || activeTab === 'today') && (
+            <section className="space-y-2.5">
+              <h2 className="font-editorial text-lg font-semibold text-[#1A1918] flex items-center gap-2">
+                <span>
+                  🌅 今日待办 · {todayDateStr} ({getWeekdayCn(todayDateStr)}) ({grouped.today.length})
+                </span>
+              </h2>
+              {grouped.today.length > 0 ? (
+                <div className="space-y-2">
+                  {grouped.today.map((item) => renderTaskRow(item))}
+                </div>
+              ) : (
+                <div className="p-5 bg-white border border-[#E5E2DC] rounded-xl text-xs text-[#5E5B56]">
+                  今天 ({todayDateStr}) 暂无未完成待办。可以在上方输入框用自然语言添加新提醒。
+                </div>
+              )}
+            </section>
+          )}
 
           {/* 3. Upcoming grouped by Date */}
-          {grouped.upcomingEntries.length > 0 && (
+          {(activeTab === 'all' || activeTab === 'upcoming') && (
             <section className="space-y-4">
               <h2 className="font-editorial text-lg font-semibold text-[#1A1918]">
                 📅 未来日程安排（按日期自动归类汇总）
               </h2>
-              {grouped.upcomingEntries.map(([dateStr, items]) => (
-                <div
-                  key={dateStr}
-                  className="bg-white border border-[#E5E2DC] rounded-xl p-4 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between border-b border-[#E5E2DC] pb-2">
-                    <span className="font-semibold text-sm text-[#1B4332]">
-                      {dateStr} ({getWeekdayCn(dateStr)})
-                    </span>
-                    <span className="text-xs font-mono text-[#5E5B56]">
-                      当天共 {items.length} 项任务
-                    </span>
+              {grouped.upcomingEntries.length > 0 ? (
+                grouped.upcomingEntries.map(([dateStr, items]) => (
+                  <div
+                    key={dateStr}
+                    className="bg-white border border-[#E5E2DC] rounded-xl p-4 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between border-b border-[#E5E2DC] pb-2">
+                      <span className="font-semibold text-sm text-[#1B4332]">
+                        {dateStr} ({getWeekdayCn(dateStr)})
+                      </span>
+                      <span className="text-xs font-mono tabular-nums text-[#5E5B56]">
+                        当天共 {items.length} 项任务
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {items.map((item) => renderTaskRow(item))}
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    {items.map((item) => renderTaskRow(item))}
-                  </div>
+                ))
+              ) : (
+                <div className="p-5 bg-white border border-[#E5E2DC] rounded-xl text-xs text-[#5E5B56]">
+                  暂无未来日期的提醒安排。
                 </div>
-              ))}
+              )}
             </section>
           )}
 
           {/* 4. Completed */}
-          {grouped.completed.length > 0 && (
+          {(activeTab === 'all' || activeTab === 'completed') && grouped.completed.length > 0 && (
             <section className="space-y-2.5 pt-2">
               <h2 className="font-editorial text-base font-semibold text-[#5E5B56]">
                 ✅ 已完成任务（后续时段不再提醒）({grouped.completed.length})

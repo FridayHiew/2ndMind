@@ -570,9 +570,19 @@ export function NotesWorkspace({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter notes, tags, files…"
-              className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[#E5E2DC] rounded-lg text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
+              placeholder="搜索笔记标题、正文、标签或附件…"
+              className="w-full pl-9 pr-7 py-2 text-sm bg-white border border-[#E5E2DC] rounded-lg text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8A867E] hover:text-[#1A1918] cursor-pointer"
+                aria-label="清空搜索"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-1.5">
@@ -605,7 +615,7 @@ export function NotesWorkspace({
                 type="url"
                 value={clipUrlInput}
                 onChange={(e) => setClipUrlInput(e.target.value)}
-                placeholder="https://example.com/article…"
+                placeholder="粘贴网页 URL (https://example.com)…"
                 required
                 className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-white border border-[#D5D1C8] rounded-lg text-[#1A1918] placeholder:text-[#8A867E] focus:outline-none focus:border-[#1B4332]"
               />
@@ -621,7 +631,7 @@ export function NotesWorkspace({
 
           <div className="flex items-center justify-between text-xs text-[#5E5B56]">
             <span className="font-mono tabular-nums">
-              {filteredNotes.length} {filteredNotes.length === 1 ? 'note' : 'notes'}
+              共 {filteredNotes.length} 篇笔记
             </span>
             <div className="flex items-center gap-1 bg-[#F2F0EB] p-0.5 rounded-md">
               <button
@@ -633,7 +643,7 @@ export function NotesWorkspace({
                     : 'text-[#5E5B56] hover:text-[#1A1918]'
                 }`}
               >
-                Recent
+                最近更新
               </button>
               <button
                 type="button"
@@ -644,7 +654,7 @@ export function NotesWorkspace({
                     : 'text-[#5E5B56] hover:text-[#1A1918]'
                 }`}
               >
-                A–Z
+                按标题 A–Z
               </button>
             </div>
           </div>
@@ -666,12 +676,12 @@ export function NotesWorkspace({
             <div className="p-6 text-center">
               <BookOpen className="w-7 h-7 text-[#8A867E] mx-auto mb-3" />
               <p className="text-sm font-medium text-[#1A1918] mb-1">
-                {searchQuery ? 'No matching notes' : 'Your archive is empty'}
+                {searchQuery ? '未找到匹配的笔记' : '当前分类暂无知识笔记'}
               </p>
               <p className="text-xs text-[#5E5B56] leading-relaxed mb-4">
                 {searchQuery
-                  ? 'Try clearing your search filter or check another collection.'
-                  : 'Create a markdown note, upload a document/image (<15MB), or load starter notes.'}
+                  ? '请尝试清空搜索词，或切换到左侧其他分类文件夹。'
+                  : '新建一篇 Markdown 笔记、上传 PDF/Office/图片文档 (<15MB)，或在 Telegram Bot #1 发送内容自动同步。'}
               </p>
               {!searchQuery && (
                 <div className="flex flex-col gap-2">
@@ -685,7 +695,7 @@ export function NotesWorkspace({
                     className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    <span>New Blank Note</span>
+                    <span>新建空白笔记</span>
                   </button>
                   {notes.length === 0 && (
                     <button
@@ -695,7 +705,7 @@ export function NotesWorkspace({
                       className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1B4332] bg-white border border-[#D5D1C8] hover:border-[#1B4332] rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
                     >
                       <Sparkles className="w-3.5 h-3.5" />
-                      <span>{seeding ? 'Loading samples…' : 'Load Sample Notes'}</span>
+                      <span>{seeding ? '正在加载示例…' : '加载示例知识库笔记'}</span>
                     </button>
                   )}
                 </div>
@@ -732,17 +742,17 @@ export function NotesWorkspace({
                     )}
                   </div>
                   <p className="text-xs text-[#5E5B56] line-clamp-2 leading-relaxed mb-2">
-                    {note.excerpt || 'Empty note — click to start writing.'}
+                    {note.excerpt || '空白笔记 — 点击开始撰写内容'}
                   </p>
                   <div className="flex items-center gap-1.5 text-[11px] text-[#7A766F] truncate">
                     <span className="truncate">{note.collection}</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-mono tabular-nums">{note.wordCount}w</span>
+                    <span className="font-mono tabular-nums">{note.wordCount} 词</span>
                     {attachCount > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono tabular-nums text-[#1B4332]">
-                          {attachCount} {attachCount === 1 ? 'file' : 'files'}
+                          {attachCount} 个附件
                         </span>
                       </>
                     )}
@@ -767,10 +777,10 @@ export function NotesWorkspace({
         {!activeNote ? (
           <div className="flex-1 flex flex-col items-center justify-center p-10 text-center">
             <h2 className="font-editorial text-2xl font-semibold text-[#1A1918] mb-2">
-              Select a note or upload a document
+              选择一篇笔记，或上传文档自动建立知识索引
             </h2>
-            <p className="text-sm text-[#5E5B56] max-w-md mb-6">
-              Upload PDF (.pdf), Images, Word (.docx), PowerPoint (.pptx), Text (.txt), or Markdown (.md) files under 15 MB, or clip any web URL—KnowledgeBot extracts and indexes their content automatically.
+            <p className="text-sm text-[#5E5B56] max-w-md mb-6 leading-relaxed">
+              支持上传 PDF (.pdf)、图片 OCR、Word (.docx)、PPT (.pptx)、文本 (.txt) 或 Markdown (.md)（最大 15 MB），也可以一键抓取任何网页链接自动归档到知识库。
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3">
               <button
@@ -783,7 +793,7 @@ export function NotesWorkspace({
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] rounded-lg transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                <span>New Note</span>
+                <span>新建空白笔记</span>
               </button>
               <button
                 type="button"
@@ -792,7 +802,7 @@ export function NotesWorkspace({
                 className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-[#1B4332] bg-[#FAF9F6] border border-[#D5D1C8] hover:border-[#1B4332] rounded-lg transition-colors cursor-pointer"
               >
                 <Upload className="w-4 h-4" />
-                <span>{uploadingFile ? 'Uploading…' : 'Upload Document (<15MB)'}</span>
+                <span>{uploadingFile ? '正在解析文件…' : '上传文档自动转笔记 (<15MB)'}</span>
               </button>
             </div>
           </div>
@@ -806,21 +816,27 @@ export function NotesWorkspace({
                   onClick={() => setMobileShowEditor(false)}
                   className="md:hidden px-2.5 py-1 text-xs font-medium text-[#1B4332] bg-white border border-[#E5E2DC] rounded-md cursor-pointer whitespace-nowrap"
                 >
-                  All Notes
+                  ← 返回笔记列表
                 </button>
                 <div className="flex items-center gap-1 bg-[#F2F0EB] p-1 rounded-lg">
-                  {(['write', 'split', 'preview'] as EditorMode[]).map((mode) => (
+                  {(
+                    [
+                      { id: 'write', label: '编辑' },
+                      { id: 'split', label: '分屏对比' },
+                      { id: 'preview', label: '阅读预览' },
+                    ] as { id: EditorMode; label: string }[]
+                  ).map((mode) => (
                     <button
-                      key={mode}
+                      key={mode.id}
                       type="button"
-                      onClick={() => setEditorMode(mode)}
-                      className={`px-3 py-1 text-xs font-medium rounded-md capitalize transition-colors cursor-pointer whitespace-nowrap ${
-                        editorMode === mode
+                      onClick={() => setEditorMode(mode.id)}
+                      className={`px-3 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        editorMode === mode.id
                           ? 'bg-white text-[#1A1918]'
                           : 'text-[#5E5B56] hover:text-[#1A1918]'
                       }`}
                     >
-                      {mode}
+                      {mode.label}
                     </button>
                   ))}
                 </div>
@@ -829,13 +845,13 @@ export function NotesWorkspace({
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs text-[#5E5B56] mr-1">
                   {uploadingFile
-                    ? 'Extracting file…'
+                    ? '正在提取附件内容…'
                     : saveState === 'saving'
-                    ? 'Saving & indexing…'
+                    ? '正在保存并建立索引…'
                     : saveState === 'dirty'
-                    ? 'Unsaved changes'
+                    ? '有未保存修改'
                     : saveState === 'saved'
-                    ? 'Saved & indexed'
+                    ? '已保存并建立 RAG 索引'
                     : ''}
                 </span>
 
@@ -843,11 +859,11 @@ export function NotesWorkspace({
                   type="button"
                   onClick={() => attachFileInputRef.current?.click()}
                   disabled={uploadingFile}
-                  title="Attach Image, Word (.docx), PowerPoint (.pptx), Text (.txt), or Markdown (.md) under 15MB"
+                  title="向当前笔记添加 PDF、图片、Word (.docx)、PPT (.pptx)、TXT 或 Markdown 附件 (<15MB)"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1A1918] bg-white border border-[#E5E2DC] hover:border-[#1B4332] rounded-md transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
                   <Paperclip className="w-3.5 h-3.5 text-[#1B4332]" />
-                  <span>{uploadingFile ? 'Attaching…' : 'Attach File (<15MB)'}</span>
+                  <span>{uploadingFile ? '上传中…' : '添加附件 (<15MB)'}</span>
                 </button>
 
                 <button
@@ -857,7 +873,7 @@ export function NotesWorkspace({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1B4332] bg-[#EEF4F0] hover:bg-[#DCE9E1] rounded-md transition-colors cursor-pointer whitespace-nowrap"
                 >
                   <Check className="w-3.5 h-3.5" />
-                  <span>Save</span>
+                  <span>保存</span>
                 </button>
 
                 <button
@@ -865,13 +881,13 @@ export function NotesWorkspace({
                   onClick={() => onAskAboutNote(draftTitle || activeNote.title)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3E3C38] hover:text-[#1B4332] bg-white border border-[#E5E2DC] rounded-md transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  <span>Ask AI</span>
+                  <span>向 AI 提问此笔记</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void onTogglePin(activeNote.id, !activeNote.pinned)}
-                  title={activeNote.pinned ? 'Unpin note' : 'Pin note'}
+                  title={activeNote.pinned ? '取消置顶' : '置顶此笔记'}
                   className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
                     activeNote.pinned
                       ? 'bg-[#EEF4F0] border-[#1B4332]/30 text-[#1B4332]'
@@ -884,7 +900,7 @@ export function NotesWorkspace({
                 <button
                   type="button"
                   onClick={handleExportMarkdown}
-                  title="Download Markdown (.md)"
+                  title="导出为 Markdown (.md) 文件"
                   className="p-1.5 bg-white border border-[#E5E2DC] text-[#5E5B56] hover:text-[#1A1918] rounded-md transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -900,21 +916,21 @@ export function NotesWorkspace({
                       }}
                       className="px-2.5 py-1.5 text-xs font-semibold text-white bg-[#B91C1C] hover:bg-[#991B1B] rounded-md cursor-pointer whitespace-nowrap"
                     >
-                      Confirm Delete
+                      确认删除
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(null)}
                       className="px-2 py-1.5 text-xs text-[#5E5B56] hover:text-[#1A1918] cursor-pointer"
                     >
-                      Cancel
+                      取消
                     </button>
                   </div>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteId(activeNote.id)}
-                    title="Delete note"
+                    title="删除此笔记"
                     className="p-1.5 bg-white border border-[#E5E2DC] text-[#5E5B56] hover:text-[#B91C1C] rounded-md transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -931,7 +947,7 @@ export function NotesWorkspace({
                   onClick={() => setUploadError(null)}
                   className="text-[#991B1B] hover:underline ml-4 cursor-pointer"
                 >
-                  Dismiss
+                  关闭提示
                 </button>
               </div>
             )}
@@ -954,13 +970,13 @@ export function NotesWorkspace({
                     draftAttachments
                   );
                 }}
-                placeholder="Note title…"
+                placeholder="输入笔记标题…"
                 className="w-full font-editorial text-2xl lg:text-3xl font-semibold text-[#1A1918] placeholder:text-[#A39F97] focus:outline-none bg-transparent mb-3"
               />
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#5E5B56]">
                 <label className="inline-flex items-center gap-1.5">
-                  <span>Collection:</span>
+                  <span>所属分类:</span>
                   <select
                     value={draftCollection}
                     onChange={(e) => {
@@ -987,7 +1003,7 @@ export function NotesWorkspace({
 
                 <span aria-hidden="true">·</span>
 
-                <span className="font-mono tabular-nums">{liveWordCount} words</span>
+                <span className="font-mono tabular-nums">{liveWordCount} 词</span>
 
                 <span aria-hidden="true">·</span>
 
@@ -1001,7 +1017,7 @@ export function NotesWorkspace({
                       <button
                         type="button"
                         onClick={() => handleRemoveTag(tag)}
-                        aria-label={`Remove tag ${tag}`}
+                        aria-label={`移除标签 ${tag}`}
                         className="text-[#8A867E] hover:text-[#B91C1C] cursor-pointer"
                       >
                         <X className="w-3 h-3" />
@@ -1023,8 +1039,8 @@ export function NotesWorkspace({
                       onBlur={() => {
                         if (tagInput.trim()) handleAddTag(tagInput);
                       }}
-                      placeholder="+ add tag"
-                      className="w-24 text-xs text-[#1A1918] placeholder:text-[#8A867E] bg-transparent focus:outline-none"
+                      placeholder="+ 添加标签 (回车)"
+                      className="w-28 text-xs text-[#1A1918] placeholder:text-[#8A867E] bg-transparent focus:outline-none"
                     />
                   )}
                 </div>
@@ -1034,7 +1050,7 @@ export function NotesWorkspace({
               {draftAttachments.length > 0 && (
                 <div className="mt-4 pt-3 border-t border-[#E5E2DC]/70">
                   <p className="text-[11px] font-semibold text-[#5E5B56] mb-2">
-                    Attached Document References ({draftAttachments.length})
+                    关联的原始文件附件 ({draftAttachments.length})
                   </p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {draftAttachments.map((att) => (
@@ -1064,7 +1080,7 @@ export function NotesWorkspace({
                             <button
                               type="button"
                               onClick={() => void handlePreviewImageAttachment(att)}
-                              title="Preview image"
+                              title="预览图片"
                               className="p-1 text-[#5E5B56] hover:text-[#1B4332] rounded cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
@@ -1073,7 +1089,7 @@ export function NotesWorkspace({
                           <button
                             type="button"
                             onClick={() => void downloadAttachmentFile(att)}
-                            title="Download original file"
+                            title="下载原始附件"
                             className="p-1 text-[#5E5B56] hover:text-[#1B4332] rounded cursor-pointer"
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -1081,7 +1097,7 @@ export function NotesWorkspace({
                           <button
                             type="button"
                             onClick={() => handleRemoveAttachment(att.id)}
-                            title="Remove reference from note"
+                            title="移除此附件关联"
                             className="p-1 text-[#8A867E] hover:text-[#B91C1C] rounded cursor-pointer"
                           >
                             <X className="w-3.5 h-3.5" />
@@ -1099,56 +1115,56 @@ export function NotesWorkspace({
               <div className="px-8 py-2 border-b border-[#E5E2DC]/70 flex items-center gap-1 overflow-x-auto">
                 <button
                   type="button"
-                  onClick={() => insertMarkdown('## ', '', 'Section Heading')}
-                  title="Heading"
+                  onClick={() => insertMarkdown('## ', '', '章节标题')}
+                  title="二级标题"
                   className="p-1.5 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#F2F0EB] rounded cursor-pointer"
                 >
                   <Heading2 className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => insertMarkdown('**', '**', 'bold text')}
-                  title="Bold"
+                  onClick={() => insertMarkdown('**', '**', '加粗文字')}
+                  title="加粗"
                   className="p-1.5 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#F2F0EB] rounded cursor-pointer"
                 >
                   <Bold className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => insertMarkdown('*', '*', 'italic text')}
-                  title="Italic"
+                  onClick={() => insertMarkdown('*', '*', '斜体文字')}
+                  title="斜体"
                   className="p-1.5 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#F2F0EB] rounded cursor-pointer"
                 >
                   <Italic className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => insertMarkdown('- ', '', 'List item')}
-                  title="Bullet list"
+                  onClick={() => insertMarkdown('- ', '', '列表项')}
+                  title="无序列表"
                   className="p-1.5 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#F2F0EB] rounded cursor-pointer"
                 >
                   <List className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => insertMarkdown('- [ ] ', '', 'Action item')}
-                  title="Checklist"
+                  onClick={() => insertMarkdown('- [ ] ', '', '待办事项')}
+                  title="任务清单"
                   className="p-1.5 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#F2F0EB] rounded cursor-pointer"
                 >
                   <CheckSquare className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => insertMarkdown('> ', '', 'Key takeaway or quote')}
-                  title="Quote"
+                  onClick={() => insertMarkdown('> ', '', '核心摘要或引用')}
+                  title="引用块"
                   className="p-1.5 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#F2F0EB] rounded cursor-pointer"
                 >
                   <Quote className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => insertMarkdown('```\n', '\n```', 'code snippet')}
-                  title="Code block"
+                  onClick={() => insertMarkdown('```\n', '\n```', '代码片段')}
+                  title="代码块"
                   className="p-1.5 text-[#5E5B56] hover:text-[#1A1918] hover:bg-[#F2F0EB] rounded cursor-pointer"
                 >
                   <Code className="w-4 h-4" />
@@ -1180,7 +1196,7 @@ export function NotesWorkspace({
                         draftAttachments
                       );
                     }}
-                    placeholder="Write in Markdown or click Attach File (<15MB) to extract text from Images, Word (.docx), PowerPoint (.pptx), Text (.txt), or Markdown (.md)…"
+                    placeholder="支持 Markdown 语法输入，或点击右上角「添加附件 (<15MB)」自动从 PDF、图片、Word (.docx)、PPT (.pptx) 中提取正文并建立知识库索引…"
                     className="w-full h-full min-h-[420px] px-8 py-6 text-[15px] leading-[1.75] text-[#1A1918] placeholder:text-[#A39F97] font-mono resize-none focus:outline-none bg-white"
                   />
                 </div>
@@ -1208,7 +1224,7 @@ export function NotesWorkspace({
                     </div>
                   ) : (
                     <p className="text-sm text-[#8A867E] italic">
-                      Nothing written yet — switch to Write mode or attach a document.
+                      当前笔记暂无内容 — 请切换到「编辑」模式撰写或上传文档附件。
                     </p>
                   )}
                 </div>

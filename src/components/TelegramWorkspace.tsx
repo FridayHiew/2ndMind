@@ -28,6 +28,7 @@ interface TelegramWorkspaceProps {
   onOpenNote: (noteId: string) => void;
   onNotify: (message: string) => void;
   onSyncFromTelegram: () => Promise<void>;
+  onOpenSettings?: () => void;
 }
 
 interface SandboxMessage {
@@ -50,12 +51,14 @@ export function TelegramWorkspace({
   onOpenNote,
   onNotify,
   onSyncFromTelegram,
+  onOpenSettings,
 }: TelegramWorkspaceProps) {
   const [status, setStatus] = useState<TelegramStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [showCommandGuide, setShowCommandGuide] = useState(false);
 
   // Interactive Telegram Sandbox
   const [sandboxRole, setSandboxRole] = useState<
@@ -361,24 +364,35 @@ export function TelegramWorkspace({
   return (
     <div className="flex-1 overflow-y-auto bg-[#FAF9F6] px-6 lg:px-10 py-8">
       <div className="max-w-6xl mx-auto">
-        <div className="flex flex-wrap items-end justify-between gap-4 pb-6 border-b border-[#E5E2DC] mb-8">
+        <div className="flex flex-wrap items-end justify-between gap-4 pb-5 border-b border-[#E5E2DC] mb-6">
           <div>
-            <h1 className="font-editorial text-3xl font-semibold text-[#1A1918] mb-2">
-              Telegram Multi-Bot Access (1个系统 · 4个专属Bot)
+            <h1 className="font-editorial text-3xl font-semibold text-[#1A1918] mb-1.5">
+              Telegram 4-Bot 机器人中心
             </h1>
             <p className="text-sm text-[#5E5B56] max-w-3xl leading-relaxed">
-              支持连接 <strong>4 个专属 Telegram Bot</strong>：<strong>Bot #1 (Knowledge Base Bot)</strong> 负责知识库问答、笔记与 &lt;15 MB 文档上传；<strong>Bot #2 (Smart Reminder Bot)</strong> 负责个人日程提醒；<strong>Bot #3 (Project To-Do Bot)</strong> 负责以 Project 为管理的工作待办；<strong>Bot #4 (Free-Chat AI Agent)</strong> 负责自由多轮对话与征得同意后操作数据库。
+              1 个系统连接 <strong>4 个专属 Telegram Bot</strong>：<strong>Bot #1 (知识库)</strong> 负责问答、笔记与 &lt;15 MB 文档；<strong>Bot #2 (日程提醒)</strong> 负责个人提醒与追呼；<strong>Bot #3 (项目待办)</strong> 负责按 Project 管理工作任务；<strong>Bot #4 (自由对话 AI)</strong> 负责多轮探讨并在征得同意后写入数据库。
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => void loadStatus()}
-            disabled={loading}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#1A1918] bg-white border border-[#E5E2DC] hover:border-[#C8C3B8] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh Status</span>
-          </button>
+          <div className="flex items-center gap-2">
+            {onOpenSettings && (
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1B4332] bg-[#EEF4F0] hover:bg-[#DCE9E1] border border-[#D4E4DA] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span>⚙️ 管理 Bot Token 设置</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadStatus()}
+              disabled={loading}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#1A1918] bg-white border border-[#E5E2DC] hover:border-[#C8C3B8] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>刷新状态</span>
+            </button>
+          </div>
         </div>
 
         {error && (
@@ -398,10 +412,10 @@ export function TelegramWorkspace({
               <div className="flex items-start justify-between gap-4">
                 <div>
                   <h2 className="font-editorial text-xl font-semibold text-[#1A1918]">
-                    01. Multi-Bot Architecture (1个系统 · 4个Bot配置)
+                    第 1 步：4-Bot 运行状态与分工 (Multi-Bot Status)
                   </h2>
                   <p className="text-xs text-[#5E5B56] mt-1">
-                    可在左侧 <strong>Settings (AI &amp; Bots)</strong> 页面或 <code className="font-mono">.env</code> 配置 4 个 Token 开启四 Bot 独立分工（一次绑定，四 Bot 自动共享你的 Chat ID）。
+                    可在「系统与 AI 设置」页面直接粘贴 4 个 Bot Token（一次绑定配对，4 个 Bot 自动共享你的 Telegram 账号）。
                   </p>
                 </div>
                 <span
@@ -416,43 +430,44 @@ export function TelegramWorkspace({
                   }`}
                 >
                   {loading
-                    ? 'Checking…'
+                    ? '检查中…'
                     : status?.bot.agentBot?.configured
-                    ? '4-Bot Mode Active (四Bot全开已就绪)'
+                    ? '4-Bot 四机器人就绪'
                     : status?.bot.projectBot?.configured
-                    ? '3-Bot Mode Active (三Bot分工已开启)'
+                    ? '3-Bot 三机器人就绪'
                     : status?.bot.dualBotMode
-                    ? 'Dual-Bot Mode Active'
+                    ? '双 Bot 模式就绪'
                     : status?.bot.configured
-                    ? 'Single Unified Bot Active'
-                    : 'Awaiting Bot Secrets'}
+                    ? '单 Bot 模式就绪'
+                    : '待配置 Bot Token'}
                 </span>
               </div>
 
               {/* 4-Bot Status Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {/* Bot #1: Knowledge Base Bot */}
-                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#1A1918]">
-                      📚 Bot #1: Knowledge
-                    </span>
-                    <span
-                      className={`font-mono text-[11px] ${
-                        status?.bot.configured ? 'text-[#166534]' : 'text-[#B45309]'
-                      }`}
-                    >
-                      {status?.bot.configured ? 'Configured' : 'Not set'}
-                    </span>
+                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs flex flex-col justify-between">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[#1A1918]">
+                        📚 Bot #1: 知识库与问答
+                      </span>
+                      <span
+                        className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                          status?.bot.configured
+                            ? 'bg-[#DCFCE7] text-[#166534]'
+                            : 'bg-[#FEF3C7] text-[#B45309]'
+                        }`}
+                      >
+                        {status?.bot.configured ? '已配置' : '未配置'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5E5B56] leading-relaxed">
+                      职责：知识库 AI 问答、<code className="font-mono">/note</code> 记笔记、网页剪藏、上传 &lt;15MB 文档/图片。
+                    </p>
                   </div>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    Secret: <code className="font-mono text-[#1B4332]">TELEGRAM_BOT_TOKEN</code>
-                  </p>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    职责：知识库 AI 问答、<code className="font-mono">/note</code> 笔记、上传 &lt;15MB 文档/图片、Collection 与 Tag。
-                  </p>
-                  {status?.bot.configured && status.bot.username && (
-                    <div className="pt-1.5 border-t border-[#E5E2DC] flex items-center justify-between">
+                  {status?.bot.configured && status.bot.username ? (
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
                       <a
                         href={`https://t.me/${status.bot.username}`}
                         target="_blank"
@@ -464,40 +479,51 @@ export function TelegramWorkspace({
                       </a>
                       <span className="text-[11px] text-[#166534]">
                         {status.bot.pollingActive
-                          ? 'Polling ON'
+                          ? '长轮询运行中'
                           : status.bot.webhookRegistered
-                          ? 'Webhook ON'
-                          : 'Idle'}
+                          ? 'Webhook 已开启'
+                          : '待机'}
                       </span>
+                    </div>
+                  ) : (
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
+                      <span className="text-[11px] text-[#7A766F]">需配置 TELEGRAM_BOT_TOKEN</span>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="text-[11px] font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                        >
+                          去设置填写 →
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
 
                 {/* Bot #2: Smart Reminder Bot */}
-                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#1A1918]">
-                      ⏰ Bot #2: Reminder
-                    </span>
-                    <span
-                      className={`font-mono text-[11px] ${
-                        status?.bot.reminderBot?.configured ? 'text-[#166534]' : 'text-[#7A766F]'
-                      }`}
-                    >
-                      {status?.bot.reminderBot?.configured
-                        ? 'Configured'
-                        : 'Optional'}
-                    </span>
+                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs flex flex-col justify-between">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[#1A1918]">
+                        ⏰ Bot #2: 个人日程提醒
+                      </span>
+                      <span
+                        className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                          status?.bot.reminderBot?.configured
+                            ? 'bg-[#DCFCE7] text-[#166534]'
+                            : 'bg-[#E9E6DE] text-[#5E5B56]'
+                        }`}
+                      >
+                        {status?.bot.reminderBot?.configured ? '已配置' : '可选配置'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5E5B56] leading-relaxed">
+                      职责：个人日程提醒、延后 (+5分/+15分)、今日/明日汇总、5分钟未回应自动追呼3次。
+                    </p>
                   </div>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    Secret:{' '}
-                    <code className="font-mono text-[#1B4332]">TELEGRAM_REMINDER_BOT_TOKEN</code>
-                  </p>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    职责：个人日程提醒、Snooze (+5分/+15分)、今日/明日汇总、5分钟追呼3次。
-                  </p>
                   {status?.bot.reminderBot?.configured && status.bot.reminderBot.username ? (
-                    <div className="pt-1.5 border-t border-[#E5E2DC] flex items-center justify-between">
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
                       <a
                         href={`https://t.me/${status.bot.reminderBot.username}`}
                         target="_blank"
@@ -509,44 +535,51 @@ export function TelegramWorkspace({
                       </a>
                       <span className="text-[11px] text-[#166534]">
                         {status.bot.reminderBot.pollingActive
-                          ? 'Polling ON'
+                          ? '长轮询运行中'
                           : status.bot.reminderBot.webhookRegistered
-                          ? 'Webhook ON'
-                          : 'Idle'}
+                          ? 'Webhook 已开启'
+                          : '待机'}
                       </span>
                     </div>
                   ) : (
-                    <div className="pt-1.5 border-t border-[#E5E2DC] text-[11px] text-[#7A766F]">
-                      配置 <code className="font-mono">TELEGRAM_REMINDER_BOT_TOKEN</code> 开启独立提醒 Bot。
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
+                      <span className="text-[11px] text-[#7A766F]">独立日程提醒 Bot</span>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="text-[11px] font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                        >
+                          去设置填写 →
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
 
                 {/* Bot #3: Work Project To-Do Bot */}
-                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#1A1918]">
-                      🗂️ Bot #3: Project To-Do
-                    </span>
-                    <span
-                      className={`font-mono text-[11px] ${
-                        status?.bot.projectBot?.configured ? 'text-[#166534]' : 'text-[#7A766F]'
-                      }`}
-                    >
-                      {status?.bot.projectBot?.configured
-                        ? 'Configured'
-                        : 'Optional'}
-                    </span>
+                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs flex flex-col justify-between">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[#1A1918]">
+                        🗂️ Bot #3: 工作项目待办
+                      </span>
+                      <span
+                        className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                          status?.bot.projectBot?.configured
+                            ? 'bg-[#DCFCE7] text-[#166534]'
+                            : 'bg-[#E9E6DE] text-[#5E5B56]'
+                        }`}
+                      >
+                        {status?.bot.projectBot?.configured ? '已配置' : '可选配置'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5E5B56] leading-relaxed">
+                      职责：工作 Project 待办 (<code className="font-mono">b2c 查看...</code>)、<code className="font-mono">/1</code> 单项目查询、<code className="font-mono">/0</code> 分条推送及早 08:00 汇总。
+                    </p>
                   </div>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    Secret:{' '}
-                    <code className="font-mono text-[#1B4332]">TELEGRAM_PROJECT_BOT_TOKEN</code>
-                  </p>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    职责：工作 Project 待办 (<code className="font-mono">b2c 查看...</code>)、<code className="font-mono">/1</code> 单项查询、<code className="font-mono">/0</code> 分条推送及早 08:00 汇总。
-                  </p>
                   {status?.bot.projectBot?.configured && status.bot.projectBot.username ? (
-                    <div className="pt-1.5 border-t border-[#E5E2DC] flex items-center justify-between">
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
                       <a
                         href={`https://t.me/${status.bot.projectBot.username}`}
                         target="_blank"
@@ -558,45 +591,51 @@ export function TelegramWorkspace({
                       </a>
                       <span className="text-[11px] text-[#166534]">
                         {status.bot.projectBot.pollingActive
-                          ? 'Polling ON'
+                          ? '长轮询运行中'
                           : status.bot.projectBot.webhookRegistered
-                          ? 'Webhook ON'
-                          : 'Idle'}
+                          ? 'Webhook 已开启'
+                          : '待机'}
                       </span>
                     </div>
                   ) : (
-                    <div className="pt-1.5 border-t border-[#E5E2DC] text-[11px] text-[#7A766F]">
-                      在 @BotFather 创建第3个 Bot 并填入{' '}
-                      <code className="font-mono">TELEGRAM_PROJECT_BOT_TOKEN</code>。
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
+                      <span className="text-[11px] text-[#7A766F]">独立工作项目待办 Bot</span>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="text-[11px] font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                        >
+                          去设置填写 →
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
 
                 {/* Bot #4: Free-Chat AI Agent Bot */}
-                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[#1A1918]">
-                      🧠 Bot #4: Free-Chat AI Agent
-                    </span>
-                    <span
-                      className={`font-mono text-[11px] ${
-                        status?.bot.agentBot?.configured ? 'text-[#166534]' : 'text-[#7A766F]'
-                      }`}
-                    >
-                      {status?.bot.agentBot?.configured
-                        ? 'Configured'
-                        : 'Optional'}
-                    </span>
+                <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg space-y-2 text-xs flex flex-col justify-between">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[#1A1918]">
+                        🧠 Bot #4: 自由对话 AI 参谋
+                      </span>
+                      <span
+                        className={`font-mono text-[11px] px-1.5 py-0.5 rounded ${
+                          status?.bot.agentBot?.configured
+                            ? 'bg-[#DCFCE7] text-[#166534]'
+                            : 'bg-[#E9E6DE] text-[#5E5B56]'
+                        }`}
+                      >
+                        {status?.bot.agentBot?.configured ? '已配置' : '可选配置'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#5E5B56] leading-relaxed">
+                      职责：自由多轮对话、按需去 DB 读取笔记/待办/日程探讨，<strong>每次存入 DB 前先获得你同意</strong>。
+                    </p>
                   </div>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    Secret:{' '}
-                    <code className="font-mono text-[#1B4332]">TELEGRAM_AGENT_BOT_TOKEN</code>
-                  </p>
-                  <p className="text-[11px] text-[#5E5B56]">
-                    职责：自由多轮对话、按需去 DB 读取笔记/项目待办/日程探讨，<strong>每次存入 DB 前先获得你同意</strong>。
-                  </p>
                   {status?.bot.agentBot?.configured && status.bot.agentBot.username ? (
-                    <div className="pt-1.5 border-t border-[#E5E2DC] flex items-center justify-between">
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
                       <a
                         href={`https://t.me/${status.bot.agentBot.username}`}
                         target="_blank"
@@ -608,16 +647,24 @@ export function TelegramWorkspace({
                       </a>
                       <span className="text-[11px] text-[#166534]">
                         {status.bot.agentBot.pollingActive
-                          ? 'Polling ON'
+                          ? '长轮询运行中'
                           : status.bot.agentBot.webhookRegistered
-                          ? 'Webhook ON'
-                          : 'Idle'}
+                          ? 'Webhook 已开启'
+                          : '待机'}
                       </span>
                     </div>
                   ) : (
-                    <div className="pt-1.5 border-t border-[#E5E2DC] text-[11px] text-[#7A766F]">
-                      在 @BotFather 创建第4个 Bot 并填入{' '}
-                      <code className="font-mono">TELEGRAM_AGENT_BOT_TOKEN</code>。
+                    <div className="pt-2 border-t border-[#E5E2DC] flex items-center justify-between">
+                      <span className="text-[11px] text-[#7A766F]">独立自由对话 AI Bot</span>
+                      {onOpenSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenSettings}
+                          className="text-[11px] font-semibold text-[#1B4332] hover:underline cursor-pointer"
+                        >
+                          去设置填写 →
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -638,7 +685,7 @@ export function TelegramWorkspace({
                       disabled={busyAction === 'polling'}
                       className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-[#1A1918] bg-white border border-[#D5D1C8] hover:border-[#1A1918] disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
                     >
-                      <span>{busyAction === 'polling' ? 'Stopping…' : 'Stop Live Polling (All Bots)'}</span>
+                      <span>{busyAction === 'polling' ? '正在停止…' : '暂停全部 Bot 实时长轮询'}</span>
                     </button>
                   ) : (
                     <button
@@ -649,8 +696,8 @@ export function TelegramWorkspace({
                     >
                       <span>
                         {busyAction === 'polling'
-                          ? 'Starting…'
-                          : 'Start Live Polling (All Configured Bots)'}
+                          ? '正在启动…'
+                          : '启动全部已配置 Bot 实时长轮询 (Polling)'}
                       </span>
                     </button>
                   )}
@@ -664,8 +711,8 @@ export function TelegramWorkspace({
                     <Link2 className="w-3.5 h-3.5" />
                     <span>
                       {busyAction === 'webhook'
-                        ? 'Registering…'
-                        : 'Switch to Webhook (Deployed)'}
+                        ? '正在注册…'
+                        : '切换为 Webhook 模式 (公网 HTTPS)'}
                     </span>
                   </button>
                 </div>
@@ -677,18 +724,20 @@ export function TelegramWorkspace({
               <div className="flex items-start justify-between gap-4 mb-4">
                 <div>
                   <h2 className="font-editorial text-xl font-semibold text-[#1A1918]">
-                    02. Pair Your Telegram Chat (一次绑定，四Bot通用)
+                    第 2 步：绑定你的 Telegram 账号 (一次绑定 · 四 Bot 通用)
                   </h2>
                   <p className="text-xs text-[#5E5B56] mt-1">
                     因为你在 Telegram 的个人 Chat ID 是唯一的，向任意一个 Bot 发送 <code className="font-mono">/link</code> 配对码后，4 个 Bot 都会自动认得你（记得在 Telegram 对其它 Bot 也点一次 Start）。
                   </p>
                 </div>
                 <span
-                  className={`text-xs font-medium whitespace-nowrap ${
-                    status?.linkedAccount ? 'text-[#166534]' : 'text-[#5E5B56]'
+                  className={`text-xs font-medium whitespace-nowrap px-2.5 py-1 rounded-md ${
+                    status?.linkedAccount
+                      ? 'bg-[#DCFCE7] text-[#166534]'
+                      : 'bg-[#F2F0EB] text-[#5E5B56]'
                   }`}
                 >
-                  {status?.linkedAccount ? 'Linked' : 'Not linked'}
+                  {status?.linkedAccount ? '✅ 已绑定' : '未绑定'}
                 </span>
               </div>
 
@@ -696,7 +745,7 @@ export function TelegramWorkspace({
                 <div className="space-y-4">
                   <div className="p-4 bg-[#EEF4F0]/60 border border-[#1B4332]/20 rounded-lg text-xs space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[#5E5B56]">Connected User</span>
+                      <span className="text-[#5E5B56]">已绑定 Telegram 用户</span>
                       <span className="font-semibold text-[#1A1918]">
                         {status.linkedAccount.firstName}
                         {status.linkedAccount.username
@@ -705,9 +754,9 @@ export function TelegramWorkspace({
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-[#5E5B56]">Linked On</span>
+                      <span className="text-[#5E5B56]">绑定时间</span>
                       <span className="font-mono tabular-nums text-[#3E3C38]">
-                        {new Date(status.linkedAccount.linkedAt).toLocaleDateString('en-US', {
+                        {new Date(status.linkedAccount.linkedAt).toLocaleDateString('zh-CN', {
                           month: 'short',
                           day: 'numeric',
                           year: 'numeric',
@@ -724,8 +773,8 @@ export function TelegramWorkspace({
                     <Unlink className="w-3.5 h-3.5" />
                     <span>
                       {busyAction === 'unlink'
-                        ? 'Disconnecting…'
-                        : 'Disconnect Telegram Chat'}
+                        ? '正在解除绑定…'
+                        : '解除 Telegram 账号绑定'}
                     </span>
                   </button>
                 </div>
@@ -735,13 +784,13 @@ export function TelegramWorkspace({
                     <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <p className="text-[11px] text-[#5E5B56] mb-1">
-                          Send this command to either of your bots:
+                          复制下方指令并发送给你的任意一个 Telegram Bot：
                         </p>
                         <code className="font-mono text-base font-semibold text-[#1B4332] tracking-wide">
                           /link {status.activeCode.code}
                         </code>
                         <p className="text-[11px] text-[#7A766F] font-mono tabular-nums mt-1">
-                          Expires at{' '}
+                          有效期至{' '}
                           {new Date(status.activeCode.expiresAt).toLocaleTimeString('en-US', {
                             hour: '2-digit',
                             minute: '2-digit',
@@ -758,7 +807,7 @@ export function TelegramWorkspace({
                         ) : (
                           <Copy className="w-3.5 h-3.5" />
                         )}
-                        <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                        <span>{copiedCode ? '已复制' : '复制指令'}</span>
                       </button>
                     </div>
                   )}
@@ -772,55 +821,69 @@ export function TelegramWorkspace({
                     <KeyRound className="w-3.5 h-3.5" />
                     <span>
                       {busyAction === 'code'
-                        ? 'Generating…'
+                        ? '正在生成…'
                         : status?.activeCode
-                        ? 'Generate Fresh Pairing Code'
-                        : 'Generate Pairing Code'}
+                        ? '重新生成新配对码'
+                        : '生成 6 位绑定配对码'}
                     </span>
                   </button>
                 </div>
               )}
             </section>
 
-            {/* Step 3: Bot Commands & Upload Guide */}
-            <section className="bg-white border border-[#E5E2DC] rounded-xl p-6">
-              <h2 className="font-editorial text-xl font-semibold text-[#1A1918] mb-3">
-                03. Dual-Bot Commands, 🎙️ Voice Messages &amp; 5-Min x3 Auto-Retry Guide
-              </h2>
-              <div className="space-y-2.5 text-xs text-[#3E3C38]">
-                <div className="p-3 bg-[#EEF4F0]/70 border border-[#1B4332]/20 rounded-lg">
-                  <p className="font-semibold text-[#1B4332] mb-0.5">
-                    🎙️ Telegram 语音消息直通 (Voice Message Support · 双 Bot 均支持)
-                  </p>
-                  <p className="text-[#3E3C38] leading-relaxed">
-                    不用打字！直接在 Telegram 按住麦克风发<strong>语音消息</strong>（支持华语、英文、粤语、马来文混讲）：
-                    <br />• 对 <strong>Reminder Bot</strong> 发语音：“提醒我今天12点半吃饭”、“我还在忙，多5分钟再提醒一次”、“收到”
-                    <br />• 对 <strong>Knowledge Bot</strong> 发语音：“记笔记 Work 明天开会讨论Q4预算” 或直接语音提问检索你的笔记！
+            {/* Step 3: Collapsible Bot Commands & Upload Guide */}
+            <section className="bg-white border border-[#E5E2DC] rounded-xl p-5">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-editorial text-lg font-semibold text-[#1A1918]">
+                    💡 4-Bot 快捷指令、🎙️ 语音消息与文件上传速查手册
+                  </h2>
+                  <p className="text-xs text-[#5E5B56] mt-0.5">
+                    了解如何用语音、文字或上传文件与 4 个 Bot 高效互动
                   </p>
                 </div>
-                <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg">
-                  <p className="font-semibold text-[#1A1918] mb-0.5">
-                    ⏰ Bot #2 (Reminder Bot): 快捷代号 1/2/3/0 · 仅闹钟响显示按钮 · 5分钟未回应自动追呼3次
-                  </p>
-                  <code className="font-mono text-[#1B4332] block">
-                    1 / 今天 · 2 / 明天 · 3 / 后天 · 0 (7天分7条发送) · /done &lt;编号&gt; · /edit &lt;编号&gt; &lt;新内容&gt; · /delete &lt;编号&gt;
-                  </code>
-                  <p className="text-[#5E5B56] mt-1">
-                    平时查看列表不显示按钮（无任务显示<strong>暂时无待办</strong>）；<strong>只有闹钟响时</strong>才显示 <code className="font-mono">[✅ 完成] [⏰ +5分钟] [⏰ +15分钟]</code>。
-                  </p>
-                </div>
-                <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg">
-                  <p className="font-semibold text-[#1A1918] mb-0.5">
-                    📚 Bot #1 (Knowledge Base Bot): 笔记、网页收藏、PDF 与 &lt;15 MB 文档上传
-                  </p>
-                  <code className="font-mono text-[#1B4332] block">
-                    /note [Collection] Title | Content #tag · /clip https://... [Collection] #tag
-                  </code>
-                  <p className="text-[#5E5B56] mt-1">
-                    直接提问即可检索知识库；发送任意 <strong>PDF (.pdf)</strong>、<strong>Image</strong>、<strong>Word (.docx)</strong>、<strong>PowerPoint (.pptx)</strong>、<strong>Text</strong>、<strong>Markdown</strong> (&lt;15 MB) 或<strong>网页链接 URL</strong> 自动解析并存入你的知识库。
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCommandGuide((prev) => !prev)}
+                  className="px-3 py-1.5 text-xs font-medium text-[#1B4332] bg-[#FAF9F6] border border-[#D5D1C8] hover:border-[#1B4332] rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {showCommandGuide ? '收起手册 ▲' : '展开查看 ▼'}
+                </button>
               </div>
+
+              {showCommandGuide && (
+                <div className="space-y-2.5 text-xs text-[#3E3C38] mt-4 pt-4 border-t border-[#E5E2DC]">
+                  <div className="p-3 bg-[#EEF4F0]/70 border border-[#1B4332]/20 rounded-lg">
+                    <p className="font-semibold text-[#1B4332] mb-0.5">
+                      🎙️ Telegram 语音消息直通 (4 个 Bot 均支持语音识别)
+                    </p>
+                    <p className="text-[#3E3C38] leading-relaxed">
+                      不用打字！直接在 Telegram 按住麦克风发<strong>语音消息</strong>（支持华语、英文、粤语、马来文混讲）：
+                      <br />• 对 <strong>Bot #2 (提醒)</strong> 发语音：“提醒我今天12点半吃饭”、“多5分钟再提醒一次”
+                      <br />• 对 <strong>Bot #1 (知识库)</strong> 发语音：“记笔记 Work 明天开会讨论Q4预算” 或直接语音提问！
+                    </p>
+                  </div>
+                  <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg">
+                    <p className="font-semibold text-[#1A1918] mb-0.5">
+                      ⏰ Bot #2 (日程提醒 Bot): 快捷代号 1/2/3/0 · 闹钟按钮 · 5分钟追呼3次
+                    </p>
+                    <code className="font-mono text-[#1B4332] block">
+                      1 (今天) · 2 (明天) · 3 (后天) · 0 (未来7天分7条发送) · /done &lt;编号&gt; · /edit &lt;编号&gt; &lt;新内容&gt; · /delete &lt;编号&gt;
+                    </code>
+                  </div>
+                  <div className="p-3 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg">
+                    <p className="font-semibold text-[#1A1918] mb-0.5">
+                      📚 Bot #1 (知识库 Bot): 笔记、网页收藏、PDF 与 &lt;15 MB 文档上传
+                    </p>
+                    <code className="font-mono text-[#1B4332] block">
+                      /note [分类] 标题 | 内容 #标签 · /clip https://... [分类] #标签
+                    </code>
+                    <p className="text-[#5E5B56] mt-1">
+                      直接提问即可检索知识库；发送任意 <strong>PDF、图片、Word (.docx)、PPT (.pptx)、Markdown</strong> (&lt;15 MB) 或网页链接自动解析并存入知识库。
+                    </p>
+                  </div>
+                </div>
+              )}
             </section>
           </div>
 

@@ -5,6 +5,8 @@ import {
   CheckCircle2,
   Cpu,
   Database,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -50,6 +52,9 @@ export function SettingsWorkspace({
   const [savingBots, setSavingBots] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [savingAccount, setSavingAccount] = useState(false);
+
+  const [activeSection, setActiveSection] = useState<'all' | 'ai' | 'bots' | 'schedule' | 'account'>('all');
+  const [showSecrets, setShowSecrets] = useState(false);
 
   const [data, setData] = useState<FullSettingsResponse | null>(null);
 
@@ -332,12 +337,12 @@ export function SettingsWorkspace({
   return (
     <div className="h-full overflow-y-auto bg-[#FAF8F5] px-4 sm:px-8 py-6">
       <div className="max-w-4xl mx-auto space-y-6 pb-12">
-        {/* Page Header */}
-        <div className="bg-white border border-[#E5E2DC] rounded-xl p-5 sm:p-6">
+        {/* Page Header + Category Quick-Filter Tabs */}
+        <div className="bg-white border border-[#E5E2DC] rounded-xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
               <h1 className="font-editorial text-2xl font-semibold text-[#1A1918]">
-                System & AI Settings (系统与 AI 引擎中心)
+                系统与 AI 引擎设置 (System & AI Settings)
               </h1>
               <p className="text-sm text-[#5E5B56] mt-1">
                 统一管理 AI 模型引擎（默认 Gemini，支持无缝切换 DeepSeek / 本地 Ollama 大模型）、4 个 Telegram Bot Token、定时提醒与账户安全。本地服务器保存后会自动同步到 <code className="font-mono text-xs bg-[#F2F0EB] px-1.5 py-0.5 rounded">.env</code> 与 <code className="font-mono text-xs bg-[#F2F0EB] px-1.5 py-0.5 rounded">data/system_config.json</code>。
@@ -351,9 +356,47 @@ export function SettingsWorkspace({
               </div>
             </div>
           </div>
+
+          {/* Quick-Switch Category Tabs + Show/Hide Secrets Button */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E5E2DC]">
+            <div className="flex flex-wrap items-center gap-1.5 bg-[#F2F0EB] p-1 rounded-lg">
+              {(
+                [
+                  { id: 'all', label: '全部设置' },
+                  { id: 'ai', label: '🧠 1. AI 模型引擎' },
+                  { id: 'bots', label: '🤖 2. Telegram 4-Bot' },
+                  { id: 'schedule', label: '⏰ 3. 定时与电话' },
+                  { id: 'account', label: '🔐 4. 账户与数据库' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveSection(tab.id)}
+                  className={`px-3 py-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    activeSection === tab.id
+                      ? 'bg-white text-[#1B4332] font-semibold'
+                      : 'text-[#5E5B56] hover:text-[#1A1918]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowSecrets((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3E3C38] bg-[#FAF8F5] hover:bg-[#F2F0EB] border border-[#D5D1C8] rounded-lg transition-colors cursor-pointer"
+            >
+              {showSecrets ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>{showSecrets ? '隐藏输入框密钥' : '显示输入框密钥'}</span>
+            </button>
+          </div>
         </div>
 
         {/* SECTION 1: AI Provider & Model Configuration */}
+        {(activeSection === 'all' || activeSection === 'ai') && (
         <form
           onSubmit={handleSaveAiSettings}
           className="bg-white border border-[#E5E2DC] rounded-xl p-5 sm:p-6 space-y-5"
@@ -516,7 +559,7 @@ export function SettingsWorkspace({
                     更新本地服务器 GEMINI_API_KEY（留空则保持现有已配置 Key 不变）
                   </label>
                   <input
-                    type="password"
+                    type={showSecrets ? 'text' : 'password'}
                     value={geminiApiKeyInput}
                     onChange={(e) => setGeminiApiKeyInput(e.target.value)}
                     placeholder={
@@ -594,7 +637,7 @@ export function SettingsWorkspace({
                   DeepSeek API Key（存储在服务端，留空则保持现有已保存 Key）
                 </label>
                 <input
-                  type="password"
+                  type={showSecrets ? 'text' : 'password'}
                   value={deepseekApiKeyInput}
                   onChange={(e) => setDeepseekApiKeyInput(e.target.value)}
                   placeholder={
@@ -689,7 +732,7 @@ export function SettingsWorkspace({
                   本地接口鉴权 Token（可选，Ollama 默认无需填写）
                 </label>
                 <input
-                  type="password"
+                  type={showSecrets ? 'text' : 'password'}
                   value={localLlmApiKeyInput}
                   onChange={(e) => setLocalLlmApiKeyInput(e.target.value)}
                   placeholder="默认留空即可（或填写本地网关 Bearer Token）"
@@ -762,7 +805,7 @@ export function SettingsWorkspace({
                   API Key（存储在服务端，留空则保持已保存 Key）
                 </label>
                 <input
-                  type="password"
+                  type={showSecrets ? 'text' : 'password'}
                   value={openaiApiKeyInput}
                   onChange={(e) => setOpenaiApiKeyInput(e.target.value)}
                   placeholder={
@@ -850,8 +893,10 @@ export function SettingsWorkspace({
             </button>
           </div>
         </form>
+        )}
 
         {/* SECTION 2: 4-Bot Telegram Bot Tokens Configuration */}
+        {(activeSection === 'all' || activeSection === 'bots') && (
         <form
           onSubmit={handleSaveTelegramBots}
           className="bg-white border border-[#E5E2DC] rounded-xl p-5 sm:p-6 space-y-5"
@@ -894,7 +939,7 @@ export function SettingsWorkspace({
                 </span>
               </div>
               <input
-                type="password"
+                type={showSecrets ? 'text' : 'password'}
                 value={bot1TokenInput}
                 onChange={(e) => setBot1TokenInput(e.target.value)}
                 placeholder={
@@ -927,7 +972,7 @@ export function SettingsWorkspace({
                 </span>
               </div>
               <input
-                type="password"
+                type={showSecrets ? 'text' : 'password'}
                 value={bot2TokenInput}
                 onChange={(e) => setBot2TokenInput(e.target.value)}
                 placeholder={
@@ -960,7 +1005,7 @@ export function SettingsWorkspace({
                 </span>
               </div>
               <input
-                type="password"
+                type={showSecrets ? 'text' : 'password'}
                 value={bot3TokenInput}
                 onChange={(e) => setBot3TokenInput(e.target.value)}
                 placeholder={
@@ -993,7 +1038,7 @@ export function SettingsWorkspace({
                 </span>
               </div>
               <input
-                type="password"
+                type={showSecrets ? 'text' : 'password'}
                 value={bot4TokenInput}
                 onChange={(e) => setBot4TokenInput(e.target.value)}
                 placeholder={
@@ -1021,8 +1066,10 @@ export function SettingsWorkspace({
             </button>
           </div>
         </form>
+        )}
 
         {/* SECTION 3: Daily Digest Schedule & CallMeBot Voice Alarm Settings */}
+        {(activeSection === 'all' || activeSection === 'schedule') && (
         <form
           onSubmit={handleSaveSchedule}
           className="bg-white border border-[#E5E2DC] rounded-xl p-5 sm:p-6 space-y-4"
@@ -1097,8 +1144,10 @@ export function SettingsWorkspace({
             </button>
           </div>
         </form>
+        )}
 
         {/* SECTION 4: Account Credentials & Database / Search Index */}
+        {(activeSection === 'all' || activeSection === 'account') && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Account & Password Card */}
           <form
@@ -1137,7 +1186,7 @@ export function SettingsWorkspace({
                   重置/修改登录密码（至少 6 位，留空则不修改密码）
                 </label>
                 <input
-                  type="password"
+                  type={showSecrets ? 'text' : 'password'}
                   value={newPasswordInput}
                   onChange={(e) => setNewPasswordInput(e.target.value)}
                   placeholder="输入新密码以更新本地登录密码…"
@@ -1213,6 +1262,7 @@ export function SettingsWorkspace({
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );
