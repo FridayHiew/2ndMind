@@ -20,9 +20,20 @@ export const FREE_EMBEDDING_MODEL =
   (isAiStudioPreviewEnv ? 'gemini-embedding-2' : 'gemini-embedding-001');
 
 const FALLBACK_TEXT_MODELS = [
-  'gemini-3.8-flash',
   'gemini-3.1-flash-lite',
   'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+];
+
+const FALLBACK_AUDIO_MODELS = [
+  'gemini-3.5-transcribe',
+  'gemini-3.1-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
 ];
 
 let cachedClient: GoogleGenAI | null = null;
@@ -46,6 +57,19 @@ function partHasInlineBinary(part: unknown): boolean {
   return false;
 }
 
+function partHasAudioBinary(part: unknown): boolean {
+  if (!part || typeof part !== 'object') return false;
+  const p = part as Record<string, unknown>;
+  if (p.inlineData && typeof p.inlineData === 'object') {
+    const inlineObj = p.inlineData as Record<string, unknown>;
+    const mime = typeof inlineObj.mimeType === 'string' ? inlineObj.mimeType.toLowerCase() : '';
+    if (mime.startsWith('audio/') && typeof inlineObj.data === 'string' && inlineObj.data.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function contentsContainInlineBinary(contents: unknown): boolean {
   if (!contents || typeof contents === 'string') return false;
   if (Array.isArray(contents)) {
@@ -56,6 +80,21 @@ function contentsContainInlineBinary(contents: unknown): boolean {
     if (partHasInlineBinary(obj)) return true;
     if (Array.isArray(obj.parts)) {
       return obj.parts.some((p) => partHasInlineBinary(p));
+    }
+  }
+  return false;
+}
+
+function contentsContainAudioBinary(contents: unknown): boolean {
+  if (!contents || typeof contents === 'string') return false;
+  if (Array.isArray(contents)) {
+    return contents.some((item) => contentsContainAudioBinary(item));
+  }
+  if (typeof contents === 'object') {
+    const obj = contents as Record<string, unknown>;
+    if (partHasAudioBinary(obj)) return true;
+    if (Array.isArray(obj.parts)) {
+      return obj.parts.some((p) => partHasAudioBinary(p));
     }
   }
   return false;
@@ -489,7 +528,15 @@ function getAiClient(): GoogleGenAI {
         );
       }
 
-      const targetModel = currentSettings.geminiModel || FREE_TEXT_VISION_MODEL;
+      const isAudio = contentsContainAudioBinary(params.contents);
+      const requestedModel =
+        typeof params.model === 'string' && params.model.trim()
+          ? params.model.trim()
+          : '';
+      const targetModel =
+        requestedModel === 'gemini-3.5-transcribe'
+          ? 'gemini-3.5-transcribe'
+          : currentSettings.geminiModel || FREE_TEXT_VISION_MODEL;
       try {
         return await origGenerateContent({
           ...params,
@@ -501,16 +548,43 @@ function getAiClient(): GoogleGenAI {
           msg.includes('404') ||
           msg.includes('NOT_FOUND') ||
           msg.includes('no longer available') ||
-          msg.includes('not found');
-        if (!isModelNotFound) {
+          msg.includes('not found') ||
+          msg.includes('not supported');
+        const isTransientOverload =
+          msg.includes('503') ||
+          msg.includes('UNAVAILABLE') ||
+          msg.toLowerCase().includes('high demand') ||
+          msg.toLowerCase().includes('overloaded') ||
+          msg.includes('429') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('500') ||
+          msg.includes('502') ||
+          msg.includes('504') ||
+          msg.includes('INTERNAL');
+
+        if (!isModelNotFound && !isTransientOverload) {
           throw err;
+        }
+
+        // If transient 503/high demand, pause 400ms and retry targetModel once before failing over
+        if (isTransientOverload && !isModelNotFound) {
+          await new Promise((r) => setTimeout(r, 400));
+          try {
+            return await origGenerateContent({
+              ...params,
+              model: targetModel,
+            });
+          } catch {
+            // Proceed to multi-model failover below
+          }
         }
 
         const suggestedMatch = msg.match(/use\s+models\/([a-zA-Z0-9._-]+)/i);
         const suggestedModel = suggestedMatch?.[1];
+        const basePool = isAudio ? FALLBACK_AUDIO_MODELS : FALLBACK_TEXT_MODELS;
         const candidates = Array.from(
           new Set(
-            [suggestedModel, ...FALLBACK_TEXT_MODELS].filter(
+            [suggestedModel, ...basePool].filter(
               (m): m is string => Boolean(m) && m !== targetModel
             )
           )
@@ -520,20 +594,50 @@ function getAiClient(): GoogleGenAI {
         for (const candidate of candidates) {
           try {
             console.warn(
-              `[Gemini] Model "${targetModel}" returned 404/NOT_FOUND. Auto-switching to "${candidate}"...`
+              `[Gemini] Model "${targetModel}" returned ${
+                isModelNotFound ? '404/NOT_FOUND' : '503/High-Demand'
+              }. Failing over to "${candidate}"...`
             );
             const res = await origGenerateContent({
               ...params,
               model: candidate,
             });
-            FREE_TEXT_VISION_MODEL = candidate;
-            updateSystemSettings({ geminiModel: candidate });
-            console.log(`[Gemini] Successfully switched active model to "${candidate}".`);
+            if (isModelNotFound && candidate !== 'gemini-3.5-transcribe') {
+              FREE_TEXT_VISION_MODEL = candidate;
+              updateSystemSettings({ geminiModel: candidate });
+              console.log(`[Gemini] Permanently switched active model to "${candidate}".`);
+            } else {
+              console.log(
+                `[Gemini] Successfully fulfilled request via failover model "${candidate}".`
+              );
+            }
             return res;
           } catch (fallbackErr) {
             lastErr = fallbackErr;
+            await new Promise((r) => setTimeout(r, 250));
           }
         }
+
+        // If all Gemini models experienced 503/429 on a non-multimodal request and DeepSeek/OpenAI key is configured, fail over to it
+        if (!isMultimodal) {
+          const hasDeepseek = Boolean(
+            (currentSettings.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '').trim()
+          );
+          const hasOpenai = Boolean(
+            (currentSettings.openaiApiKey || process.env.OPENAI_API_KEY || '').trim()
+          );
+          if (hasDeepseek || hasOpenai) {
+            try {
+              console.warn(
+                '[AI Router] All Gemini models returned 503/429; using configured OpenAI/DeepSeek backup provider.'
+              );
+              return await callOpenAiCompatibleProvider(params);
+            } catch {
+              // ignore backup failure and throw lastErr
+            }
+          }
+        }
+
         throw lastErr;
       }
     }) as typeof client.models.generateContent;
@@ -1000,6 +1104,519 @@ export interface ParsedReminderTask {
   dueTime: string | null; // HH:mm in 24-hour format or null for all-day
   recurrence: ReminderRecurrence;
   phoneCall: boolean; // true when user requests a phone call / urgent call reminder
+  matchedExplicitDate?: boolean;
+}
+
+const EN_MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+function parseChineseDayOrMonthNumber(raw: string): number | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return Number.parseInt(s, 10);
+  const digitMap: Record<string, number> = {
+    零: 0,
+    〇: 0,
+    一: 1,
+    二: 2,
+    两: 2,
+    三: 3,
+    四: 4,
+    五: 5,
+    六: 6,
+    七: 7,
+    八: 8,
+    九: 9,
+    初一: 1,
+    初二: 2,
+    初三: 3,
+    初四: 4,
+    初五: 5,
+    初六: 6,
+    初七: 7,
+    初八: 8,
+    初九: 9,
+    初十: 10,
+  };
+  if (digitMap[s] !== undefined) return digitMap[s];
+  if (s === '十') return 10;
+  if (s === '二十' || s === '廿') return 20;
+  if (s === '三十' || s === '卅') return 30;
+  if (s.startsWith('十') && s.length === 2 && digitMap[s[1]] !== undefined) {
+    return 10 + digitMap[s[1]];
+  }
+  if ((s.startsWith('二十') || s.startsWith('廿')) && digitMap[s[s.length - 1]] !== undefined) {
+    return 20 + digitMap[s[s.length - 1]];
+  }
+  if ((s.startsWith('三十') || s.startsWith('卅')) && digitMap[s[s.length - 1]] !== undefined) {
+    return 30 + digitMap[s[s.length - 1]];
+  }
+  return null;
+}
+
+function buildValidIsoDate(
+  month: number,
+  day: number,
+  nowMyt: MalaysiaDateTime,
+  explicitYear?: number
+): string | null {
+  if (!Number.isFinite(month) || !Number.isFinite(day)) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const [curY, curM, curD] = nowMyt.dateStr.split('-').map((n) => Number.parseInt(n, 10));
+  let targetY = explicitYear && explicitYear >= 2020 && explicitYear <= 2100 ? explicitYear : curY;
+  if (!explicitYear) {
+    if (month < curM || (month === curM && day < curD)) {
+      targetY = curY + 1;
+    }
+  }
+  const maxDayInMonth = new Date(Date.UTC(targetY, month, 0)).getUTCDate();
+  const clampedDay = Math.min(day, maxDayInMonth);
+  return `${targetY}-${String(month).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+function buildRelativeMonthDayIsoDate(
+  monthOffset: number,
+  day: number,
+  nowMyt: MalaysiaDateTime,
+  autoAdvanceIfPastInCurrentMonth: boolean
+): string | null {
+  if (!Number.isFinite(day) || day < 1 || day > 31) return null;
+  const [curY, curM, curD] = nowMyt.dateStr.split('-').map((n) => Number.parseInt(n, 10));
+  let effOffset = monthOffset;
+  if (effOffset === 0 && autoAdvanceIfPastInCurrentMonth && day < curD) {
+    effOffset = 1;
+  }
+  let targetY = curY;
+  let targetM = curM + effOffset;
+  while (targetM > 12) {
+    targetM -= 12;
+    targetY += 1;
+  }
+  const maxDayInMonth = new Date(Date.UTC(targetY, targetM, 0)).getUTCDate();
+  const clampedDay = Math.min(day, maxDayInMonth);
+  return `${targetY}-${String(targetM).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+}
+
+const DATE_CONNECTOR_PREFIX =
+  '(?:(?:，|,|\\s)*(?:的)?(?:日期是|日期为|日期定在|日期设在|日期改到|日期改去|日期改为|日期改成|日期在|日期[:：]|日期|时间是|时间为|时间定在|定在|设在|改到|改去|改为|改成|安排在|在|于|\\bon\\b|\\bdate\\s+is\\b|\\bdate[:：])\\s*)?';
+
+export function extractNaturalDateFromText(
+  rawText: string,
+  nowMs = Date.now()
+): { dueDate: string | null; remainingText: string; matchedDate: boolean } {
+  const nowMyt = getMalaysiaDateTime(nowMs);
+  const [curY, curM] = nowMyt.dateStr.split('-').map((n) => Number.parseInt(n, 10));
+  let text = rawText;
+
+  // 1. Explicit YYYY-MM-DD / YYYY/M/D / YYYY.M.D / YYYY年M月D号/日
+  const ymdRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}(20\\d{2})\\s*(?:[-/.年])\\s*(\\d{1,2})\\s*(?:[-/.月])\\s*(\\d{1,2})\\s*(?:号|日)?`,
+    'i'
+  );
+  const ymdMatch = text.match(ymdRegex);
+  if (ymdMatch) {
+    const y = Number.parseInt(ymdMatch[1], 10);
+    const m = Number.parseInt(ymdMatch[2], 10);
+    const d = Number.parseInt(ymdMatch[3], 10);
+    const iso = buildValidIsoDate(m, d, nowMyt, y);
+    if (iso) {
+      return {
+        dueDate: iso,
+        remainingText: text.replace(ymdMatch[0], ' ').trim(),
+        matchedDate: true,
+      };
+    }
+  }
+
+  // 2. Explicit DD/MM/YYYY or DD-MM-YYYY
+  const dmyYearRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}\\b(\\d{1,2})[\\/-](\\d{1,2})[\\/-](20\\d{2})\\b`,
+    'i'
+  );
+  const dmyYearMatch = text.match(dmyYearRegex);
+  if (dmyYearMatch) {
+    const a = Number.parseInt(dmyYearMatch[1], 10);
+    const b = Number.parseInt(dmyYearMatch[2], 10);
+    const y = Number.parseInt(dmyYearMatch[3], 10);
+    const m = a > 12 ? b : b > 12 ? a : b; // Malaysia convention DD/MM/YYYY
+    const d = a > 12 ? a : b > 12 ? b : a;
+    const iso = buildValidIsoDate(m, d, nowMyt, y);
+    if (iso) {
+      return {
+        dueDate: iso,
+        remainingText: text.replace(dmyYearMatch[0], ' ').trim(),
+        matchedDate: true,
+      };
+    }
+  }
+
+  // 3. Chinese Month + Day: "12月9号", "12月19日", "十二月九号", "日期是 12月9号", "12月19"
+  const cnMonthDayRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}(\\d{1,2}|十[一二]|[一二三四五六七八九十])\\s*月\\s*(\\d{1,2}|三十[一]?|二十[一二三四五六七八九]?|廿[一二三四五六七八九]?|十[一二三四五六七八九]?|初[一二三四五六七八九十]|[一二三四五六七八九])(?:\\s*(?:号|日)|(?=$|\\s|[，,。；;！!？?]))`,
+    'i'
+  );
+  const cnMonthDayMatch = text.match(cnMonthDayRegex);
+  if (cnMonthDayMatch) {
+    const m = parseChineseDayOrMonthNumber(cnMonthDayMatch[1]);
+    const d = parseChineseDayOrMonthNumber(cnMonthDayMatch[2]);
+    if (m !== null && d !== null) {
+      const iso = buildValidIsoDate(m, d, nowMyt);
+      if (iso) {
+        return {
+          dueDate: iso,
+          remainingText: text.replace(cnMonthDayMatch[0], ' ').trim(),
+          matchedDate: true,
+        };
+      }
+    }
+  }
+
+  // 4. Relative Chinese Month + Day: "这个月19号", "本月9日", "下个月15号", "下月5日"
+  const relMonthDayRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}(这个月|本月|下个月|下月)\\s*(\\d{1,2}|三十[一]?|二十[一二三四五六七八九]?|廿[一二三四五六七八九]?|十[一二三四五六七八九]?|初[一二三四五六七八九十]|[一二三四五六七八九])\\s*(?:号|日)`,
+    'i'
+  );
+  const relMonthDayMatch = text.match(relMonthDayRegex);
+  if (relMonthDayMatch) {
+    const isNextMonth = /下/.test(relMonthDayMatch[1]);
+    const d = parseChineseDayOrMonthNumber(relMonthDayMatch[2]);
+    if (d !== null) {
+      const iso = buildRelativeMonthDayIsoDate(isNextMonth ? 1 : 0, d, nowMyt, false);
+      if (iso) {
+        return {
+          dueDate: iso,
+          remainingText: text.replace(relMonthDayMatch[0], ' ').trim(),
+          matchedDate: true,
+        };
+      }
+    }
+  }
+
+  // 5. English Month + Day ("Dec 9", "Dec 19th", "December 19, 2026", "19 Dec", "19th December")
+  const enMonthNames =
+    'jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?';
+  const enMdRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}\\b(${enMonthNames})\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s*(20\\d{2}))?\\b`,
+    'i'
+  );
+  const enMdMatch = text.match(enMdRegex);
+  if (enMdMatch) {
+    const m = EN_MONTH_MAP[enMdMatch[1].toLowerCase().slice(0, 3)];
+    const d = Number.parseInt(enMdMatch[2], 10);
+    const y = enMdMatch[3] ? Number.parseInt(enMdMatch[3], 10) : undefined;
+    if (m && d) {
+      const iso = buildValidIsoDate(m, d, nowMyt, y);
+      if (iso) {
+        return {
+          dueDate: iso,
+          remainingText: text.replace(enMdMatch[0], ' ').trim(),
+          matchedDate: true,
+        };
+      }
+    }
+  }
+
+  const enDmRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+(?:of\\s+)?(${enMonthNames})\\.?(?:,?\\s*(20\\d{2}))?\\b`,
+    'i'
+  );
+  const enDmMatch = text.match(enDmRegex);
+  if (enDmMatch) {
+    const d = Number.parseInt(enDmMatch[1], 10);
+    const m = EN_MONTH_MAP[enDmMatch[2].toLowerCase().slice(0, 3)];
+    const y = enDmMatch[3] ? Number.parseInt(enDmMatch[3], 10) : undefined;
+    if (m && d) {
+      const iso = buildValidIsoDate(m, d, nowMyt, y);
+      if (iso) {
+        return {
+          dueDate: iso,
+          remainingText: text.replace(enDmMatch[0], ' ').trim(),
+          matchedDate: true,
+        };
+      }
+    }
+  }
+
+  // 6. Standalone Chinese Day of Month: "19号", "9号", "19日", "日期是19号" (not preceded by 每/月/第/#)
+  const standaloneDayRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}(?<![\\d月每第#\\-a-zA-Z])(\\d{1,2}|三十[一]?|二十[一二三四五六七八九]?|廿[一二三四五六七八九]?|十[一二三四五六七八九]?|初[一二三四五六七八九十]|[一二三四五六七八九])\\s*(?:号|日)(?![\\d月])`,
+    'i'
+  );
+  const standaloneDayMatch = text.match(standaloneDayRegex);
+  if (standaloneDayMatch) {
+    const d = parseChineseDayOrMonthNumber(standaloneDayMatch[1]);
+    if (d !== null && d >= 1 && d <= 31) {
+      const iso = buildRelativeMonthDayIsoDate(0, d, nowMyt, true);
+      if (iso) {
+        return {
+          dueDate: iso,
+          remainingText: text.replace(standaloneDayMatch[0], ' ').trim(),
+          matchedDate: true,
+        };
+      }
+    }
+  }
+
+  // 7. Slash Date M/D or D/M ("12/9", "12/19", "19/12")
+  const slashDateRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}(?<![#\\d\\-/])\\b(\\d{1,2})\\/(\\d{1,2})\\b(?![\\/\\-]\\d)`,
+    'i'
+  );
+  const slashMatch = text.match(slashDateRegex);
+  if (slashMatch) {
+    const a = Number.parseInt(slashMatch[1], 10);
+    const b = Number.parseInt(slashMatch[2], 10);
+    let m = a;
+    let d = b;
+    if (a > 12 && b <= 12) {
+      d = a;
+      m = b;
+    } else if (b > 12 && a <= 12) {
+      m = a;
+      d = b;
+    } else if (b === curM && a !== curM) {
+      d = a;
+      m = b;
+    }
+    const iso = buildValidIsoDate(m, d, nowMyt);
+    if (iso) {
+      return {
+        dueDate: iso,
+        remainingText: text.replace(slashMatch[0], ' ').trim(),
+        matchedDate: true,
+      };
+    }
+  }
+
+  // 8. Relative Day Offset: "3天后", "五天之后", "in 3 days"
+  const daysLaterCnMatch = text.match(
+    new RegExp(
+      `${DATE_CONNECTOR_PREFIX}(\\d{1,2}|[一二两三四五六七八九十]+)\\s*天(?:后|之后|以后)`,
+      'i'
+    )
+  );
+  if (daysLaterCnMatch) {
+    const n = parseChineseDayOrMonthNumber(daysLaterCnMatch[1]);
+    if (n !== null && n >= 1 && n <= 365) {
+      return {
+        dueDate: getMalaysiaDateTime(nowMs + n * 86400000).dateStr,
+        remainingText: text.replace(daysLaterCnMatch[0], ' ').trim(),
+        matchedDate: true,
+      };
+    }
+  }
+
+  const daysLaterEnMatch = text.match(/\bin\s+(\d{1,2})\s+days?\b/i);
+  if (daysLaterEnMatch) {
+    const n = Number.parseInt(daysLaterEnMatch[1], 10);
+    if (n >= 1 && n <= 365) {
+      return {
+        dueDate: getMalaysiaDateTime(nowMs + n * 86400000).dateStr,
+        remainingText: text.replace(daysLaterEnMatch[0], ' ').trim(),
+        matchedDate: true,
+      };
+    }
+  }
+
+  // 9. Relative Today / Tomorrow / Day-after-tomorrow
+  const dahoutianMatch = text.match(new RegExp(`${DATE_CONNECTOR_PREFIX}大后天`, 'i'));
+  if (dahoutianMatch) {
+    return {
+      dueDate: getMalaysiaDateTime(nowMs + 3 * 86400000).dateStr,
+      remainingText: text.replace(dahoutianMatch[0], ' ').trim(),
+      matchedDate: true,
+    };
+  }
+
+  const houtianMatch = text.match(new RegExp(`${DATE_CONNECTOR_PREFIX}后天`, 'i'));
+  if (houtianMatch) {
+    return {
+      dueDate: getMalaysiaDateTime(nowMs + 2 * 86400000).dateStr,
+      remainingText: text.replace(houtianMatch[0], ' ').trim(),
+      matchedDate: true,
+    };
+  }
+
+  const tomorrowMatch = text.match(
+    new RegExp(`${DATE_CONNECTOR_PREFIX}(?:明天|明日|明早|明晚|\\btomorrow\\b)`, 'i')
+  );
+  if (tomorrowMatch) {
+    const rawMatched = tomorrowMatch[0];
+    // Preserve 早/晚 if user said 明早8点 or 明晚7点 so time parser still sees 早上/晚上 context
+    const replacement = /明早/.test(rawMatched)
+      ? ' 早上 '
+      : /明晚/.test(rawMatched)
+      ? ' 晚上 '
+      : ' ';
+    return {
+      dueDate: getMalaysiaDateTime(nowMs + 86400000).dateStr,
+      remainingText: text.replace(rawMatched, replacement).trim(),
+      matchedDate: true,
+    };
+  }
+
+  const todayMatch = text.match(
+    new RegExp(`${DATE_CONNECTOR_PREFIX}(?:今天|今日|今晚|\\btoday\\b|\\btonight\\b)`, 'i')
+  );
+  if (todayMatch) {
+    const rawMatched = todayMatch[0];
+    const replacement = /今晚|\btonight\b/i.test(rawMatched) ? ' 晚上 ' : ' ';
+    return {
+      dueDate: nowMyt.dateStr,
+      remainingText: text.replace(rawMatched, replacement).trim(),
+      matchedDate: true,
+    };
+  }
+
+  // 10. Chinese & English Weekdays: "这个星期三", "下周五", "礼拜六", "next Friday"
+  const wkRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}(这个|本|下个|下)?(?:星期|周|礼拜)([1-7一二三四五六日天])`,
+    'i'
+  );
+  const wkMatch = text.match(wkRegex);
+  if (wkMatch) {
+    const prefix = wkMatch[1] || '';
+    const token = wkMatch[2];
+    const map: Record<string, number> = {
+      '1': 1,
+      一: 1,
+      '2': 2,
+      二: 2,
+      '3': 3,
+      三: 3,
+      '4': 4,
+      四: 4,
+      '5': 5,
+      五: 5,
+      '6': 6,
+      六: 6,
+      '7': 0,
+      日: 0,
+      天: 0,
+    };
+    const targetWk = map[token];
+    if (targetWk !== undefined) {
+      let diff = (targetWk - nowMyt.weekdayIndex + 7) % 7;
+      if ((prefix === '下' || prefix === '下个') && diff < 7) {
+        diff += 7;
+      }
+      return {
+        dueDate: getMalaysiaDateTime(nowMs + diff * 86400000).dateStr,
+        remainingText: text.replace(wkMatch[0], ' ').trim(),
+        matchedDate: true,
+      };
+    }
+  }
+
+  const enWkRegex = new RegExp(
+    `${DATE_CONNECTOR_PREFIX}\\b(this|next)?\\s*(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b`,
+    'i'
+  );
+  const enWkMatch = text.match(enWkRegex);
+  if (enWkMatch) {
+    const prefix = (enWkMatch[1] || '').toLowerCase();
+    const wkName = enWkMatch[2].toLowerCase();
+    const enWkMap: Record<string, number> = {
+      sunday: 0,
+      monday: 1,
+      tuesday: 2,
+      wednesday: 3,
+      thursday: 4,
+      friday: 5,
+      saturday: 6,
+    };
+    const targetWk = enWkMap[wkName];
+    if (targetWk !== undefined) {
+      let diff = (targetWk - nowMyt.weekdayIndex + 7) % 7;
+      if (prefix === 'next' && diff < 7) {
+        diff += 7;
+      } else if (!prefix && diff === 0) {
+        diff = 7;
+      }
+      return {
+        dueDate: getMalaysiaDateTime(nowMs + diff * 86400000).dateStr,
+        remainingText: text.replace(enWkMatch[0], ' ').trim(),
+        matchedDate: true,
+      };
+    }
+  }
+
+  return {
+    dueDate: null,
+    remainingText: text,
+    matchedDate: false,
+  };
+}
+
+function normalizeIsoDateCandidate(
+  rawDate: string | undefined | null,
+  nowMs = Date.now()
+): string | null {
+  const s = (rawDate || '').trim();
+  if (!s) return null;
+  const isoMatch = s.match(/^(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+  if (isoMatch) {
+    const nowMyt = getMalaysiaDateTime(nowMs);
+    return buildValidIsoDate(
+      Number.parseInt(isoMatch[2], 10),
+      Number.parseInt(isoMatch[3], 10),
+      nowMyt,
+      Number.parseInt(isoMatch[1], 10)
+    );
+  }
+  const extracted = extractNaturalDateFromText(s, nowMs);
+  return extracted.matchedDate ? extracted.dueDate : null;
+}
+
+export function cleanReminderTitle(rawTitle: string, nowMs = Date.now()): string {
+  // Also strip any residual date phrase that may have been left inside rawTitle by an LLM
+  const dateStripped = extractNaturalDateFromText(rawTitle, nowMs).remainingText;
+
+  return dateStripped
+    .replace(/^\/(remind|reminder|todo)\b\s*/i, '')
+    .replace(
+      /(?:，|,|\s)*(?:记得|要|请|帮我)?(?:打电话给我|打电话提醒我|打电话提醒|打电话|打给我|电话提醒|语音电话提醒|\bcall\s+me\b)/gi,
+      ' '
+    )
+    .replace(
+      /^(?:请|帮我|麻烦|我要|想要|想)?\s*(?:紧急提醒我|紧急提醒|提醒我|提醒|添加提醒|新增提醒|创建提醒|加个提醒|加一个提醒|设个提醒|设置提醒|设定提醒|添加日程|新增日程|添加待办|新增待办|添加代办|新增代办|添加|新增|创建|加入|加个|加一个|记录一下|记录|记一下|记下|备注|安排|记得|别忘了|待办|代办|add\s+a?\s*reminder\s+(?:to|for)|add\s+reminder|add|remind\s+me\s+(?:to|on|at)|remind\s+me|set\s+a?\s*reminder\s+(?:for|to)|set\s+reminder)\s*[:：，,\-]?\s*/i,
+      ''
+    )
+    .replace(
+      /(?:，|,|。|；|;|\s)*(?:的)?(?:日期是|日期为|日期定在|日期设在|日期在|日期[:：]?|时间是|时间为|时间定在|时间在|时间[:：]?|定在|设在|改在|改到|改去|在|于|\bon\b|\bat\b|\bdate\s+is\b|\bdate[:：]?|\btime\s+is\b)\s*$/i,
+      ''
+    )
+    .replace(
+      /^(?:的)?(?:日期是|日期为|日期[:：]?|时间是|时间为|时间[:：]?|定在|设在|要做|去做|去|做|需要|要|是|为|在|于|，|,|。|；|;|:|：|\-|—|\s)+/i,
+      ''
+    )
+    .replace(/[，,。；;、:：\-—\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /**
@@ -1011,19 +1628,27 @@ export function looksLikeReminderIntent(text: string): boolean {
   if (!clean) return false;
   if (/^\/(remind|reminder|todo)\b/i.test(clean)) return true;
 
-  // Chinese & English natural reminder triggers
+  // Chinese & English natural reminder triggers (including 添加/新增 + 日期)
   const triggerRegex =
-    /(提醒我|提醒|记得|别忘了|待办|代办|安排|remind\s+me|set\s+a?\s*reminder|don't\s+forget\s+to)/i;
+    /(提醒我|提醒|记得|别忘了|待办|代办|安排|添加提醒|新增提醒|添加日程|新增日程|remind\s+me|set\s+a?\s*reminder|don't\s+forget\s+to)/i;
   if (triggerRegex.test(clean)) return true;
+
+  // Explicit "添加/新增/记录 ... 日期是/12月9号/19号"
+  if (
+    /^(?:请|帮我|麻烦)?(?:添加|新增|创建|加入|加个|加一个|记录|记一下)\s+.+/i.test(clean) &&
+    extractNaturalDateFromText(clean).matchedDate
+  ) {
+    return true;
+  }
 
   // Recurring patterns like "每天早上9点吃药", "每个星期三下午3点开周会", "每个月1号交房租"
   const recurringActionRegex =
     /(?:每天|每日|每周|每星期|每礼拜|每个星期|每个周|每个礼拜|每月|每个月).*(?:要做|做|去|开会|交|完成|准备|吃|喝|打卡|复盘|提醒)/i;
   if (recurringActionRegex.test(clean)) return true;
 
-  // Date/weekday + time or action patterns like "明天12点吃饭", "今天下午3点开会", "这个星期3要做A", "1230吃饭"
+  // Date/weekday + time or action patterns like "明天12点吃饭", "今天下午3点开会", "这个星期3要做A", "12月9号婚礼"
   const scheduleActionRegex =
-    /(?:今天|今日|明天|明日|后天|大后天|今晚|明早|明晚|(?:这个|本|下个|下)?(?:星期|周|礼拜)[1-7一二三四五六日天]).*(?:\d{1,2}\s*(?:点|:|：)|[012]\d[0-5]\d|要做|做|去|开会|交|完成|准备|吃|看|买|拿|发|打|见)/i;
+    /(?:今天|今日|明天|明日|后天|大后天|今晚|明早|明晚|\d{1,2}\s*月\s*\d{1,2}\s*(?:号|日)|(?:这个|本|下个|下)?(?:星期|周|礼拜)[1-7一二三四五六日天]).*(?:\d{1,2}\s*(?:点|:|：)|[012]\d[0-5]\d|要做|做|去|开会|交|完成|准备|吃|看|买|拿|发|打|见|婚礼|生日|聚餐|面试|看医生|wedding|meeting|flight)/i;
   if (scheduleActionRegex.test(clean)) return true;
 
   // Compact 4-digit time or explicit time at start of short message: "1230吃饭", "下午3点开会"
@@ -1059,33 +1684,33 @@ function fallbackParseReminder(
   const phoneCall = detectPhoneCallKeyword(rawText);
   let text = rawText
     .replace(/^\/(remind|reminder|todo)\b/i, '')
-    .replace(/(?:，|,|\s)*(?:记得|要|请|帮我)?(?:打电话给我|打电话提醒我|打电话提醒|打电话|打给我|电话提醒|语音电话提醒|\bcall\s+me\b)/gi, ' ')
-    .replace(/^(请|帮我|麻烦)?(紧急提醒我|紧急提醒|提醒我|提醒|记得|别忘了)\s*/i, '')
+    .replace(
+      /(?:，|,|\s)*(?:记得|要|请|帮我)?(?:打电话给我|打电话提醒我|打电话提醒|打电话|打给我|电话提醒|语音电话提醒|\bcall\s+me\b)/gi,
+      ' '
+    )
+    .replace(
+      /^(?:请|帮我|麻烦|我要|想要|想)?\s*(?:紧急提醒我|紧急提醒|提醒我|提醒|添加提醒|新增提醒|创建提醒|加个提醒|加一个提醒|设个提醒|设置提醒|设定提醒|添加日程|新增日程|添加待办|新增待办|添加代办|新增代办|添加|新增|创建|加入|加个|加一个|记录一下|记录|记一下|记下|备注|安排|记得|别忘了)\s*/i,
+      ''
+    )
     .trim();
 
   let targetDate = nowMyt.dateStr;
   let recurrence: ReminderRecurrence = 'none';
+  let matchedExplicitDate = false;
 
   // Detect recurrence patterns first
-  const monthlyDayMatch = text.match(/每(?:个)?月\s*(\d{1,2})\s*(?:号|日)?/);
+  const monthlyDayMatch = text.match(
+    /每(?:个)?月\s*(\d{1,2}|三十[一]?|二十[一二三四五六七八九]?|十[一二三四五六七八九]?|[一二三四五六七八九])\s*(?:号|日)?/
+  );
   const weeklyDayMatch = text.match(/每(?:个)?(?:星期|周|礼拜)([1-7一二三四五六日天])/);
 
   if (monthlyDayMatch) {
     recurrence = 'monthly';
-    const dayNum = Math.max(1, Math.min(31, Number.parseInt(monthlyDayMatch[1], 10) || 1));
-    const [curY, curM, curD] = nowMyt.dateStr.split('-').map((n) => Number.parseInt(n, 10));
-    let targetY = curY;
-    let targetM = curM;
-    if (dayNum < curD) {
-      targetM += 1;
-      if (targetM > 12) {
-        targetM = 1;
-        targetY += 1;
-      }
-    }
-    const maxDayInMonth = new Date(Date.UTC(targetY, targetM, 0)).getUTCDate();
-    const clampedDay = Math.min(dayNum, maxDayInMonth);
-    targetDate = `${targetY}-${String(targetM).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+    const parsedDay = parseChineseDayOrMonthNumber(monthlyDayMatch[1]) || 1;
+    const dayNum = Math.max(1, Math.min(31, parsedDay));
+    const iso = buildRelativeMonthDayIsoDate(0, dayNum, nowMyt, true);
+    if (iso) targetDate = iso;
+    matchedExplicitDate = true;
     text = text.replace(monthlyDayMatch[0], ' ').trim();
   } else if (/每月|每个月|\b(?:every\s+month|monthly)\b/i.test(text)) {
     recurrence = 'monthly';
@@ -1114,6 +1739,7 @@ function fallbackParseReminder(
     if (targetWk !== undefined) {
       const diff = (targetWk - nowMyt.weekdayIndex + 7) % 7;
       targetDate = getMalaysiaDateTime(nowMs + diff * 86400000).dateStr;
+      matchedExplicitDate = true;
     }
     text = text.replace(weeklyDayMatch[0], ' ').trim();
   } else if (/每周|每星期|每礼拜|每个周|每个星期|每个礼拜|\b(?:every\s+week|weekly)\b/i.test(text)) {
@@ -1126,53 +1752,12 @@ function fallbackParseReminder(
     text = text.replace(/每天|每日|\b(?:every\s+day|daily)\b/i, ' ').trim();
   }
 
-  const explicitDateMatch = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  if (explicitDateMatch) {
-    targetDate = explicitDateMatch[1];
-    text = text.replace(explicitDateMatch[0], ' ').trim();
-  } else if (/后天/.test(text)) {
-    targetDate = getMalaysiaDateTime(nowMs + 2 * 86400000).dateStr;
-    text = text.replace(/后天/, ' ').trim();
-  } else if (/明天|明日|\btomorrow\b/i.test(text)) {
-    targetDate = getMalaysiaDateTime(nowMs + 86400000).dateStr;
-    text = text.replace(/明天|明日|\btomorrow\b/i, ' ').trim();
-  } else if (/今天|今日|\btoday\b/i.test(text)) {
-    targetDate = nowMyt.dateStr;
-    text = text.replace(/今天|今日|\btoday\b/i, ' ').trim();
-  } else if (recurrence === 'none') {
-    const wkMatch = text.match(
-      /(这个|本|下个|下)?(?:星期|周|礼拜)([1-7一二三四五六日天])/
-    );
-    if (wkMatch) {
-      const prefix = wkMatch[1] || '';
-      const token = wkMatch[2];
-      const map: Record<string, number> = {
-        '1': 1,
-        一: 1,
-        '2': 2,
-        二: 2,
-        '3': 3,
-        三: 3,
-        '4': 4,
-        四: 4,
-        '5': 5,
-        五: 5,
-        '6': 6,
-        六: 6,
-        '7': 0,
-        日: 0,
-        天: 0,
-      };
-      const targetWk = map[token];
-      if (targetWk !== undefined) {
-        let diff = (targetWk - nowMyt.weekdayIndex + 7) % 7;
-        if ((prefix === '下' || prefix === '下个') && diff < 7) {
-          diff += 7;
-        }
-        targetDate = getMalaysiaDateTime(nowMs + diff * 86400000).dateStr;
-        text = text.replace(wkMatch[0], ' ').trim();
-      }
-    }
+  // Extract explicit or relative calendar date ("12月9号", "12月19号", "19号", "Dec 19", "明天", "这个星期五", etc.)
+  const dateExtraction = extractNaturalDateFromText(text, nowMs);
+  if (dateExtraction.matchedDate && dateExtraction.dueDate) {
+    targetDate = dateExtraction.dueDate;
+    text = dateExtraction.remainingText;
+    matchedExplicitDate = true;
   }
 
   let dueTime: string | null = null;
@@ -1182,7 +1767,8 @@ function fallbackParseReminder(
   const enTimeMatch = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
 
   // Also support compact 4-digit time like "1230吃饭" or "1430开会"
-  const compactTimeMatch = !cnTimeMatch && !enTimeMatch ? text.match(/\b([01]\d|2[0-3])([0-5]\d)\b/) : null;
+  const compactTimeMatch =
+    !cnTimeMatch && !enTimeMatch ? text.match(/\b([01]\d|2[0-3])([0-5]\d)\b/) : null;
 
   if (cnTimeMatch) {
     const period = cnTimeMatch[1] || '';
@@ -1223,12 +1809,7 @@ function fallbackParseReminder(
     text = text.replace(compactTimeMatch[0], ' ').trim();
   }
 
-  const cleanTitle =
-    text
-      .replace(/^(要做|去|做|紧急提醒我|紧急提醒|提醒我|提醒|记得|要)\s*/, '')
-      .replace(/(?:，|,|\s)*(?:打电话给我|打电话提醒|打电话|打给我|电话提醒)$/i, '')
-      .replace(/\s+/g, ' ')
-      .trim() || rawText.trim();
+  const cleanTitle = cleanReminderTitle(text, nowMs) || cleanReminderTitle(rawText, nowMs) || rawText.trim();
 
   return {
     title: cleanTitle.slice(0, 200),
@@ -1236,6 +1817,7 @@ function fallbackParseReminder(
     dueTime,
     recurrence,
     phoneCall,
+    matchedExplicitDate,
   };
 }
 
@@ -1264,20 +1846,25 @@ export async function parseReminderFromText(
 Current Malaysia Time (UTC+8): ${mytNow.isoDisplay}
 Upcoming 14-Day Calendar in Malaysia Time:
 ${calendarRef}
+Deterministic Pre-Parsed Date Hint: ${
+          fallbackTask.matchedExplicitDate
+            ? `${fallbackTask.dueDate} (extracted from message)`
+            : 'none'
+        }
 
 Rules:
 1. If ForceReminder is true, you MUST treat the message as a reminder request and extract at least 1 task.
-2. If ForceReminder is false, set isReminder=true ONLY if the user is asking to be reminded of a task/todo/schedule (e.g. "提醒我这个星期3要做A", "星期4 3点提醒做B", "1230吃饭", "每天早上9点提醒我吃药", "每个星期三下午3点开周会", "每个月1号交房租", "remind me tomorrow at 4pm to call client"). If the user is asking an informational question about their notes, set isReminder=false and tasks=[].
-3. Resolve relative dates ("今天", "明天", "这个星期3", "星期4", "周三", "每个星期三", "每个月1号") using the Upcoming 14-Day Calendar above into exact YYYY-MM-DD strings for the FIRST upcoming occurrence.
+2. If ForceReminder is false, set isReminder=true ONLY if the user is asking to be reminded of a task/todo/schedule (e.g. "添加 chun Yew wedding 日期是 12月9号", "添加 chun Yew wedding 日期是 12月19号", "提醒我这个星期3要做A", "星期4 3点提醒做B", "1230吃饭", "每天早上9点提醒我吃药", "每个星期三下午3点开周会", "每个月1号交房租", "remind me tomorrow at 4pm to call client"). If the user is asking an informational question about their notes, set isReminder=false and tasks=[].
+3. Resolve BOTH explicit calendar dates ("12月9号" -> "${mytNow.dateStr.slice(0, 4)}-12-09", "12月19号" -> "${mytNow.dateStr.slice(0, 4)}-12-19", "19号" -> 19th of current/upcoming month, "Dec 19", "19/12") AND relative dates ("今天", "明天", "这个星期3", "星期4", "周三", "每个星期三", "每个月1号") into exact "YYYY-MM-DD" strings (zero-padded month and day). NEVER default to today's date when the user specified another date like "12月9号" or "19号"!
 4. If the user specifies a particular time (e.g., "3点", "下午3点", "15:00", "1230", "9:30am"), output dueTime in 24-hour "HH:mm" format (e.g. "1230" -> "12:30", "3点" -> "15:00").
-5. If no specific time of day is mentioned (e.g., "这个星期3要做A"), set dueTime to "" (empty string).
+5. If no specific time of day is mentioned (e.g., "添加 chun Yew wedding 日期是 12月9号"), set dueTime to "" (empty string).
 6. Set recurrence:
    - "daily" if the user says "每天", "每日", "every day", "daily"
    - "weekly" if the user says "每周", "每个星期X", "每礼拜X", "every week", "weekly"
    - "monthly" if the user says "每月", "每个月X号", "every month", "monthly"
    - "none" for one-time reminders.
 7. Set phoneCall=true ONLY if the user explicitly asks for a phone call or marks the task as urgent (e.g., "打电话给我", "打电话提醒", "打给我", "电话提醒", "紧急提醒", "紧急", "call me", "urgent"). Otherwise set phoneCall=false.
-8. Clean the task title so it contains only the actionable task itself (e.g. "做A", "做B", "吃饭", "吃药", "开周会", "赶飞机"), removing date/time/recurrence prefixes, "提醒我", and "打电话给我".
+8. Clean the task title so it contains ONLY the core event/task itself (e.g. "chun Yew wedding", "做A", "吃饭", "吃药", "开周会"), completely removing command verbs like "添加", "新增", "提醒我", date connectors like "日期是", "时间是", "在", the date/time expression itself ("12月9号", "12月19号", "19号"), and "打电话给我".
 
 ForceReminder: ${forceReminder ? 'true' : 'false'}
 User Message: ${cleanedText}`,
@@ -1326,16 +1913,23 @@ User Message: ${cleanedText}`,
       return { isReminder: false, tasks: [] };
     }
 
+    const rawTaskArray = Array.isArray(parsed.tasks) ? parsed.tasks : [];
     const validTasks: ParsedReminderTask[] = [];
-    for (const item of parsed.tasks || []) {
-      const title = (item.title || '')
-        .replace(/(?:，|,|\s)*(?:打电话给我|打电话提醒|打电话|打给我|电话提醒)$/i, '')
-        .trim()
-        .slice(0, 200);
-      const dueDate =
-        typeof item.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.dueDate.trim())
-          ? item.dueDate.trim()
-          : fallbackTask.dueDate;
+    for (const item of rawTaskArray) {
+      const cleanedItemTitle = cleanReminderTitle(item.title || '', nowMs);
+      const title = (cleanedItemTitle || fallbackTask.title || '').slice(0, 200);
+
+      let dueDate = normalizeIsoDateCandidate(item.dueDate, nowMs) || fallbackTask.dueDate;
+      // If single-task reminder and deterministic parser found an explicit non-today date, override if AI mistakenly returned today
+      if (
+        rawTaskArray.length === 1 &&
+        fallbackTask.matchedExplicitDate &&
+        fallbackTask.dueDate !== mytNow.dateStr &&
+        dueDate === mytNow.dateStr
+      ) {
+        dueDate = fallbackTask.dueDate;
+      }
+
       const rawTime = typeof item.dueTime === 'string' ? item.dueTime.trim() : '';
       let dueTime: string | null = null;
       if (/^\d{1,2}:\d{2}$/.test(rawTime)) {
@@ -1343,7 +1937,10 @@ User Message: ${cleanedText}`,
         if (hh >= 0 && hh < 24 && mm >= 0 && mm < 60) {
           dueTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
         }
+      } else if (rawTaskArray.length === 1 && fallbackTask.dueTime) {
+        dueTime = fallbackTask.dueTime;
       }
+
       const parsedRecurrence = normalizeRecurrence(item.recurrence);
       const recurrence = parsedRecurrence !== 'none' ? parsedRecurrence : fallbackTask.recurrence;
       const phoneCall = Boolean(item.phoneCall) || fallbackTask.phoneCall;
@@ -1391,7 +1988,10 @@ function fallbackParseReminderEdit(
   const nowMyt = getMalaysiaDateTime(nowMs);
   let text = rawEditText
     .replace(/^\/(edit|modify|update|change)\b/i, '')
-    .replace(/^(?:把)?(?:时间|日期|内容|标题|提醒|任务|待办)?\s*(?:修改为|修改成|改为|改成|调到|调成|换成|变成|设为|设成|改去|改到|改)\s*/i, '')
+    .replace(
+      /^(?:把)?(?:时间|日期|内容|标题|提醒|任务|待办)?\s*(?:修改为|修改成|改为|改成|调到|调成|换成|变成|设为|设成|改去|改到|改)\s*/i,
+      ''
+    )
     .trim();
 
   let dueDate = existing.dueDate;
@@ -1409,25 +2009,17 @@ function fallbackParseReminderEdit(
     recurrence = 'none';
     text = text.replace(/(?:不重复|取消重复|单次|仅一次|\bno\s+repeat\b|\bonce\b)/gi, ' ').trim();
   } else {
-    const monthlyDayMatch = text.match(/每(?:个)?月\s*(\d{1,2})\s*(?:号|日)?/);
+    const monthlyDayMatch = text.match(
+      /每(?:个)?月\s*(\d{1,2}|三十[一]?|二十[一二三四五六七八九]?|十[一二三四五六七八九]?|[一二三四五六七八九])\s*(?:号|日)?/
+    );
     const weeklyDayMatch = text.match(/每(?:个)?(?:星期|周|礼拜)([1-7一二三四五六日天])/);
 
     if (monthlyDayMatch) {
       recurrence = 'monthly';
-      const dayNum = Math.max(1, Math.min(31, Number.parseInt(monthlyDayMatch[1], 10) || 1));
-      const [curY, curM, curD] = nowMyt.dateStr.split('-').map((n) => Number.parseInt(n, 10));
-      let targetY = curY;
-      let targetM = curM;
-      if (dayNum < curD) {
-        targetM += 1;
-        if (targetM > 12) {
-          targetM = 1;
-          targetY += 1;
-        }
-      }
-      const maxDayInMonth = new Date(Date.UTC(targetY, targetM, 0)).getUTCDate();
-      const clampedDay = Math.min(dayNum, maxDayInMonth);
-      dueDate = `${targetY}-${String(targetM).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
+      const parsedDay = parseChineseDayOrMonthNumber(monthlyDayMatch[1]) || 1;
+      const dayNum = Math.max(1, Math.min(31, parsedDay));
+      const iso = buildRelativeMonthDayIsoDate(0, dayNum, nowMyt, true);
+      if (iso) dueDate = iso;
       text = text.replace(monthlyDayMatch[0], ' ').trim();
     } else if (/每月|每个月|\b(?:every\s+month|monthly)\b/i.test(text)) {
       recurrence = 'monthly';
@@ -1470,54 +2062,10 @@ function fallbackParseReminderEdit(
   }
 
   // Date detection (only overwrite existing.dueDate if a date expression is present)
-  const explicitDateMatch = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  if (explicitDateMatch) {
-    dueDate = explicitDateMatch[1];
-    text = text.replace(explicitDateMatch[0], ' ').trim();
-  } else if (/大后天/.test(text)) {
-    dueDate = getMalaysiaDateTime(nowMs + 3 * 86400000).dateStr;
-    text = text.replace(/大后天/, ' ').trim();
-  } else if (/后天/.test(text)) {
-    dueDate = getMalaysiaDateTime(nowMs + 2 * 86400000).dateStr;
-    text = text.replace(/后天/, ' ').trim();
-  } else if (/明天|明日|\btomorrow\b/i.test(text)) {
-    dueDate = getMalaysiaDateTime(nowMs + 86400000).dateStr;
-    text = text.replace(/明天|明日|\btomorrow\b/i, ' ').trim();
-  } else if (/今天|今日|\btoday\b/i.test(text)) {
-    dueDate = nowMyt.dateStr;
-    text = text.replace(/今天|今日|\btoday\b/i, ' ').trim();
-  } else {
-    const wkMatch = text.match(/(这个|本|下个|下)?(?:星期|周|礼拜)([1-7一二三四五六日天])/);
-    if (wkMatch) {
-      const prefix = wkMatch[1] || '';
-      const token = wkMatch[2];
-      const map: Record<string, number> = {
-        '1': 1,
-        一: 1,
-        '2': 2,
-        二: 2,
-        '3': 3,
-        三: 3,
-        '4': 4,
-        四: 4,
-        '5': 5,
-        五: 5,
-        '6': 6,
-        六: 6,
-        '7': 0,
-        日: 0,
-        天: 0,
-      };
-      const targetWk = map[token];
-      if (targetWk !== undefined) {
-        let diff = (targetWk - nowMyt.weekdayIndex + 7) % 7;
-        if ((prefix === '下' || prefix === '下个') && diff < 7) {
-          diff += 7;
-        }
-        dueDate = getMalaysiaDateTime(nowMs + diff * 86400000).dateStr;
-        text = text.replace(wkMatch[0], ' ').trim();
-      }
-    }
+  const dateExtraction = extractNaturalDateFromText(text, nowMs);
+  if (dateExtraction.matchedDate && dateExtraction.dueDate) {
+    dueDate = dateExtraction.dueDate;
+    text = dateExtraction.remainingText;
   }
 
   // Time detection (only overwrite existing.dueTime if a time expression is present or clearToAllDay)
@@ -1569,13 +2117,13 @@ function fallbackParseReminderEdit(
     }
   }
 
-  const remainingTitle = text
-    .replace(
+  const remainingTitle = cleanReminderTitle(
+    text.replace(
       /^(?:把)?(?:时间|日期|内容|标题|提醒|任务|待办)?\s*(?:修改为|修改成|改为|改成|调到|调成|换成|变成|设为|设成|改去|改到|改|要做|去|做|提醒我|提醒|记得|要|，|,|:|：|\s)+/i,
       ''
-    )
-    .replace(/\s+/g, ' ')
-    .trim();
+    ),
+    nowMs
+  );
 
   const finalTitle = remainingTitle ? remainingTitle.slice(0, 200) : existing.title;
 
@@ -1598,6 +2146,7 @@ export async function parseReminderEditFromText(
 
   const mytNow = getMalaysiaDateTime(nowMs);
   const calendarRef = buildUpcomingCalendarReference(nowMs);
+  const explicitDateInEdit = extractNaturalDateFromText(trimmed, nowMs);
 
   try {
     const ai = getAiClient();
@@ -1609,6 +2158,11 @@ export async function parseReminderEditFromText(
 Current Malaysia Time (UTC+8): ${mytNow.isoDisplay}
 Upcoming 14-Day Calendar in Malaysia Time:
 ${calendarRef}
+Deterministic Date Hint from Edit Instruction: ${
+          explicitDateInEdit.matchedDate && explicitDateInEdit.dueDate
+            ? explicitDateInEdit.dueDate
+            : 'none'
+        }
 
 Existing Reminder:
 - title: ${JSON.stringify(existing.title)}
@@ -1621,8 +2175,8 @@ User Edit Instruction: ${trimmed}
 Rules:
 1. Only modify the fields that the user's edit instruction intends to change. Keep unchanged fields identical to the Existing Reminder!
    - Example A: If the user says "14:30" or "下午3点", keep existing title, dueDate, and recurrence, and only change dueTime to "14:30" or "15:00".
-   - Example B: If the user says "明天" or "这个星期五", keep existing title, dueTime, and recurrence, and only change dueDate.
-   - Example C: If the user says "明天 15:00", keep existing title and recurrence, and update both dueDate and dueTime.
+   - Example B: If the user says "明天", "这个星期五", "12月19号", "19号", or "Dec 19", keep existing title, dueTime, and recurrence, and only change dueDate (e.g. "12月19号" or "19号" -> "${mytNow.dateStr.slice(0, 4)}-12-19").
+   - Example C: If the user says "12月19号 15:00" or "明天 15:00", keep existing title and recurrence, and update both dueDate and dueTime.
    - Example D: If the user says "去银行办卡" (a new task description with no date/time mentioned), keep existing dueDate, dueTime, and recurrence, and change title to "去银行办卡".
    - Example E: If the user says "明天晚上7点吃火锅", update dueDate to tomorrow, dueTime to "19:00", and title to "吃火锅".
    - Example F: If the user says "全天" or "取消时间", set dueTime to "" (empty string for all-day).
@@ -1650,11 +2204,17 @@ Rules:
       recurrence?: string | null;
     };
 
-    const title = (parsed.title || '').trim().slice(0, 200) || fallbackResult.title;
-    const dueDate =
-      typeof parsed.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.dueDate.trim())
-        ? parsed.dueDate.trim()
-        : fallbackResult.dueDate;
+    const cleanedAiTitle = cleanReminderTitle(parsed.title || '', nowMs);
+    const title = (cleanedAiTitle || fallbackResult.title || existing.title).slice(0, 200);
+    let dueDate = normalizeIsoDateCandidate(parsed.dueDate, nowMs) || fallbackResult.dueDate;
+    if (
+      explicitDateInEdit.matchedDate &&
+      explicitDateInEdit.dueDate &&
+      dueDate === existing.dueDate &&
+      explicitDateInEdit.dueDate !== existing.dueDate
+    ) {
+      dueDate = explicitDateInEdit.dueDate;
+    }
 
     let dueTime: string | null = fallbackResult.dueTime;
     if (typeof parsed.dueTime === 'string') {
@@ -2064,28 +2624,36 @@ export async function transcribeVoiceAudioBuffer(
   const normalizedMimeType = normalizeAudioMimeType(mimeType, filePath);
   const base64Data = buffer.toString('base64');
 
-  const response: GenerateContentResponse = await withRetry(() =>
-    ai.models.generateContent({
-      model: FREE_TEXT_VISION_MODEL,
-      contents: {
-        parts: [
-          {
-            inlineData: {
-              mimeType: normalizedMimeType,
-              data: base64Data,
+  try {
+    const response: GenerateContentResponse = await withRetry(() =>
+      ai.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: normalizedMimeType,
+                data: base64Data,
+              },
             },
-          },
-          {
-            text: `Transcribe this Telegram voice message accurately into text.
-- The speaker may use Mandarin Chinese (including Malaysian Mandarin phrasing), English, Cantonese, Malay, or mixed Chinese-English code-switching (e.g., "提醒我今天12点半吃饭", "我还在忙，要多5分钟再提醒一次", "收到", "今晚10点提醒我明日代办", "记笔记 Work 分类 明天开会重点").
+            {
+              text: `Transcribe this Telegram voice message accurately into text.
+- The speaker may use Mandarin Chinese (including Malaysian Mandarin phrasing), English, Cantonese, Malay, or mixed Chinese-English code-switching (e.g., "提醒我今天12点半吃饭", "添加 chun Yew wedding 日期是 12月19号", "我还在忙，要多5分钟再提醒一次", "收到", "今晚10点提醒我明日代办", "记笔记 Work 分类 明天开会重点").
 - Output ONLY the exact transcribed text spoken by the user. Do NOT wrap in quotes, do NOT add explanations, and do NOT answer the request yourself.`,
-          },
-        ],
-      },
-    })
-  );
+            },
+          ],
+        },
+      })
+    );
 
-  return (response.text || '').trim().replace(/^["'“”「」]+|["'“”「」]+$/g, '').trim();
+    return (response.text || '').trim().replace(/^["'“”「」]+|["'“”「」]+$/g, '').trim();
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (/503|UNAVAILABLE|high demand|overloaded|429|RESOURCE_EXHAUSTED/i.test(rawMsg)) {
+      throw new Error('当前 Google 语音模型高峰繁忙 (503)，系统已尝试多模型自动切换但仍繁忙，请稍等几秒再重发语音或直接发送文字。');
+    }
+    throw new Error(rawMsg.replace(/^\s*\{[\s\S]*?"message"\s*:\s*"([^"]+)"[\s\S]*\}\s*$/, '$1'));
+  }
 }
 
 export async function generateGroundedAnswer(params: {
@@ -2270,57 +2838,11 @@ function parseSingleProjectSegmentDeterministic(
   }
 
   // 2. Extract optional date & time ( ONLY when explicitly mentioned! Otherwise dueDate = null, dueTime = null )
-  let dueDate: string | null = null;
+  const naturalDateResult = extractNaturalDateFromText(text, nowMs);
+  let dueDate: string | null = naturalDateResult.dueDate;
   let dueTime: string | null = null;
-
-  const explicitDateMatch = text.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
-  if (explicitDateMatch) {
-    dueDate = explicitDateMatch[1];
-    text = text.replace(explicitDateMatch[0], ' ').trim();
-  } else if (/大后天/.test(text)) {
-    dueDate = getMalaysiaDateTime(nowMs + 3 * 86400000).dateStr;
-    text = text.replace(/大后天/, ' ').trim();
-  } else if (/后天/.test(text)) {
-    dueDate = getMalaysiaDateTime(nowMs + 2 * 86400000).dateStr;
-    text = text.replace(/后天/, ' ').trim();
-  } else if (/明天|明日|\btomorrow\b/i.test(text)) {
-    dueDate = getMalaysiaDateTime(nowMs + 86400000).dateStr;
-    text = text.replace(/明天|明日|\btomorrow\b/i, ' ').trim();
-  } else if (/今天|今日|\btoday\b/i.test(text)) {
-    dueDate = nowMyt.dateStr;
-    text = text.replace(/今天|今日|\btoday\b/i, ' ').trim();
-  } else {
-    const wkMatch = text.match(/(这个|本|下个|下)?(?:星期|周|礼拜)([1-7一二三四五六日天])/);
-    if (wkMatch) {
-      const prefix = wkMatch[1] || '';
-      const token = wkMatch[2];
-      const map: Record<string, number> = {
-        '1': 1,
-        一: 1,
-        '2': 2,
-        二: 2,
-        '3': 3,
-        三: 3,
-        '4': 4,
-        四: 4,
-        '5': 5,
-        五: 5,
-        '6': 6,
-        六: 6,
-        '7': 0,
-        日: 0,
-        天: 0,
-      };
-      const targetWk = map[token];
-      if (targetWk !== undefined) {
-        let diff = (targetWk - nowMyt.weekdayIndex + 7) % 7;
-        if ((prefix === '下' || prefix === '下个') && diff < 7) {
-          diff += 7;
-        }
-        dueDate = getMalaysiaDateTime(nowMs + diff * 86400000).dateStr;
-        text = text.replace(wkMatch[0], ' ').trim();
-      }
-    }
+  if (naturalDateResult.dueDate) {
+    text = naturalDateResult.remainingText;
   }
 
   // Time detection
@@ -2376,10 +2898,7 @@ function parseSingleProjectSegmentDeterministic(
     }
   }
 
-  const cleanTitle = text
-    .replace(/^[，,。；;、:：\-—\s]+|[，,。；;、:：\-—\s]+$/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const cleanTitle = cleanReminderTitle(text);
 
   if (!cleanTitle) return null;
 
@@ -2469,8 +2988,8 @@ Rules:
 2. Match existing project names case-insensitively when possible. If a new project name is mentioned at the start of a task (e.g. "b2c", "crm", "官网"), use that project name. If a follow-up clause omits the project name, inherit the project name from the previous clause.
 3. CRITICAL DEADLINE RULE:
    - If a task does NOT mention any deadline date or time (like "b2c 查看 themepark 问题"), set dueDate to "" and dueTime to ""! Do NOT invent a dueDate for pure backlog to-do list items.
-   - If a task mentions a date and time (like "明天12点"), set dueDate to "YYYY-MM-DD" and dueTime to "HH:mm" (24-hour).
-   - If a task mentions ONLY a date without a specific time (like "明天"), set dueDate to "YYYY-MM-DD" and dueTime to "".
+   - If a task mentions a date and time (like "明天12点", "12月9号 14:00", "19号下午3点"), set dueDate to "YYYY-MM-DD" and dueTime to "HH:mm" (24-hour).
+   - If a task mentions ONLY a date without a specific time (like "明天", "12月9号", "19号"), set dueDate to "YYYY-MM-DD" and dueTime to "".
    - If a task mentions ONLY a time without a date (like "下午3点"), set dueDate to today "${mytNow.dateStr}" (or tomorrow if the time has already passed today) and dueTime to "15:00".
 4. Clean the projectName and date/time expressions out of the task title so title only contains the actionable work description.`,
         config: {
@@ -2533,14 +3052,21 @@ Rules:
       const projectName = (item.projectName || fallbackItem?.projectName || 'General')
         .trim()
         .slice(0, 60);
-      const title = (item.title || fallbackItem?.title || '').trim().slice(0, 240);
+      const rawItemTitle = (item.title || '').trim();
+      const cleanedItemTitle = cleanReminderTitle(
+        extractNaturalDateFromText(rawItemTitle, nowMs).remainingText
+      );
+      const title = (cleanedItemTitle || fallbackItem?.title || rawItemTitle).trim().slice(0, 240);
       if (!title) continue;
 
       const rawDate = (item.dueDate || '').trim();
       const rawTime = (item.dueTime || '').trim();
 
-      let dueDate: string | null = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : null;
-      let dueTime: string | null = /^\d{2}:\d{2}$/.test(rawTime) ? rawTime : null;
+      let dueDate: string | null =
+        normalizeIsoDateCandidate(rawDate, nowMs) || fallbackItem?.dueDate || null;
+      let dueTime: string | null = /^\d{2}:\d{2}$/.test(rawTime)
+        ? rawTime
+        : fallbackItem?.dueTime || null;
 
       if (dueTime && !dueDate) {
         dueDate = fallbackItem?.dueDate || mytNow.dateStr;
@@ -2654,7 +3180,9 @@ export async function parseProjectTaskEditFromText(
   );
 
   // Determine if the user's edit text actually mentioned a date or time when existing.dueDate was null
+  const naturalDateCheck = extractNaturalDateFromText(trimmed, effectiveNowMs);
   const mentionsDateOrTime =
+    Boolean(naturalDateCheck.dueDate) ||
     /\b20\d{2}-\d{2}-\d{2}\b|今天|今日|明天|明日|后天|大后天|星期|周|礼拜|\d{1,2}\s*(?:点|:|：)|\b\d{1,2}\s*(?:am|pm)\b/i.test(
       trimmed
     );

@@ -4,6 +4,7 @@ import {
   parseDocumentBuffer,
 } from './documentParser.ts';
 import {
+  extractNaturalDateFromText,
   fetchAndSummarizeWebUrl,
   generateGroundedAnswer,
   getMalaysiaDateTime,
@@ -3252,6 +3253,29 @@ export async function processTelegramMessage(params: {
     };
   }
 
+  // --- Query a specific date's tasks: e.g. "查看 12月9号", "12月19号待办", "19号有什么待办" ---
+  const queryDateMatch = strippedPunct.match(
+    /^(?:(?:查看|查询|看看|看下|看)\s*(.+?)(?:的?(?:待办|代办|提醒|任务|日程))?|(.+?)(?:的?(?:待办|代办|提醒|任务|日程)|有什么(?:待办|代办|提醒|任务|日程)))$/i
+  );
+  if (queryDateMatch && !/^(?:添加|新增|创建|加|设定|设置|提醒|修改|编辑|更改|把|删除|完成)/.test(strippedPunct)) {
+    const candidateDateExpr = (queryDateMatch[1] || queryDateMatch[2] || '').trim();
+    if (candidateDateExpr) {
+      const parsedDate = extractNaturalDateFromText(candidateDateExpr);
+      if (parsedDate.dueDate && !parsedDate.remainingText.replace(/^[的\s]+|[的\s]+$/g, '')) {
+        const msg = formatSingleDayTasksMessage(
+          resolvedUserId,
+          parsedDate.dueDate,
+          candidateDateExpr || parsedDate.dueDate
+        );
+        return {
+          plainText: msg.plainText,
+          htmlText: msg.htmlText,
+          citations: [],
+        };
+      }
+    }
+  }
+
   // --- /tasks or /reminders ---
   if (
     trimmed.toLowerCase() === '/tasks' ||
@@ -3324,11 +3348,11 @@ export async function processTelegramMessage(params: {
     };
   }
 
-  // --- /edit <number or keyword> <new time/date/title> or natural spoken edit ("修改 1 明天下午3点", "把 1 改成 14:30") ---
+  // --- /edit <number or keyword> <new time/date/title> or natural spoken edit ("修改 1 明天下午3点", "把 1 改成 14:30", "把 chun Yew wedding 改去 12月19号") ---
   const explicitEditCmdMatch = trimmed.match(/^\/(edit|modify|update|change)\b\s*(.*)$/is);
   const spokenEditMatch = !explicitEditCmdMatch
     ? strippedPunct.match(
-        /^(?:(?:帮我|请)?(?:修改|编辑|更改)(?:提醒|待办|任务)?\s*#?(\d+)\s*(?:为|成|到|去|:|：|\s)\s*(.+)|(?:帮我|请)?把(?:提醒|待办|任务)?\s*#?(\d+)\s*(?:的?(?:时间|日期|内容|标题))?\s*(?:修改|编辑|更改|改)(?:为|成|到|去)?\s*(.+))$/is
+        /^(?:(?:帮我|请)?(?:修改|编辑|更改)(?:提醒|待办|任务)?\s*#?(\d+|[a-zA-Z0-9\u4e00-\u9fa5_\-\s]{2,40}?)\s*(?:为|成|到|去|:|：|\s)\s*(.+)|(?:帮我|请)?把(?:提醒|待办|任务)?\s*#?(\d+|[a-zA-Z0-9\u4e00-\u9fa5_\-\s]{1,40}?)\s*(?:的?(?:时间|日期|内容|标题))?\s*(?:修改|编辑|更改|改)(?:为|成|到|去)?\s*(.+))$/is
       )
     : null;
 
