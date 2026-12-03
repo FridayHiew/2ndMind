@@ -838,11 +838,16 @@ export async function generatePairingCodeApi(): Promise<{ code: string; expiresA
   return parseJsonOrThrow(res);
 }
 
-export async function unlinkTelegramApi(): Promise<{ ok: boolean }> {
+export async function unlinkTelegramApi(chatId?: string): Promise<{
+  ok: boolean;
+  linkedAccount?: TelegramStatusResponse['linkedAccount'];
+  linkedAccounts?: TelegramStatusResponse['linkedAccounts'];
+}> {
   const headers = await getAuthHeaders();
   const res = await fetch('/api/telegram/unlink', {
     method: 'POST',
     headers,
+    body: JSON.stringify(chatId ? { chatId } : {}),
   });
   return parseJsonOrThrow(res);
 }

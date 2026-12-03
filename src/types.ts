@@ -272,6 +272,13 @@ export interface TelegramStatusResponse {
     firstName: string;
     linkedAt: number;
   } | null;
+  linkedAccounts?: Array<{
+    userId: string;
+    chatId: string;
+    username: string;
+    firstName: string;
+    linkedAt: number;
+  }>;
   activeCode: {
     code: string;
     expiresAt: number;

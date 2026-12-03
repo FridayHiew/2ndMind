@@ -58,6 +58,7 @@ import {
   getRecentTelegramActivity,
   getReminderById,
   getTelegramLinkByUser,
+  getTelegramLinksByUser,
   getUserById,
   getUserChatsFromDb,
   getUserIndexStats,
@@ -1617,7 +1618,8 @@ async function startServer(): Promise<void> {
         getTelegramBotInfo(),
         Promise.resolve(getUserIndexStats(uid)),
       ]);
-      const linkedAccount = getTelegramLinkByUser(uid);
+      const linkedAccounts = getTelegramLinksByUser(uid);
+      const linkedAccount = linkedAccounts[0] || getTelegramLinkByUser(uid);
       const activeCode = getActivePairingCode(uid);
       const recentActivity = getRecentTelegramActivity(uid, 10);
 
@@ -1625,6 +1627,7 @@ async function startServer(): Promise<void> {
         bot: botInfo,
         stats,
         linkedAccount,
+        linkedAccounts,
         activeCode,
         recentActivity,
       });
@@ -1706,8 +1709,17 @@ async function startServer(): Promise<void> {
 
   app.post('/api/telegram/unlink', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
     const uid = req.user!.uid;
-    unlinkTelegramByUser(uid);
-    res.json({ ok: true });
+    const chatId =
+      typeof req.body?.chatId === 'string' && req.body.chatId.trim()
+        ? req.body.chatId.trim()
+        : undefined;
+    unlinkTelegramByUser(uid, chatId);
+    const linkedAccounts = getTelegramLinksByUser(uid);
+    res.json({
+      ok: true,
+      linkedAccount: linkedAccounts[0] || null,
+      linkedAccounts,
+    });
   });
 
   app.post(

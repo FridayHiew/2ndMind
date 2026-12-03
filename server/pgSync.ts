@@ -208,12 +208,14 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE INDEX IF NOT EXISTS idx_pg_chat_messages_chat ON chat_messages(user_id, chat_id, created_at ASC);
 
 CREATE TABLE IF NOT EXISTS telegram_links (
-  user_id TEXT PRIMARY KEY,
-  chat_id TEXT UNIQUE NOT NULL,
+  user_id TEXT NOT NULL,
+  chat_id TEXT PRIMARY KEY,
   username TEXT NOT NULL DEFAULT '',
   first_name TEXT NOT NULL DEFAULT '',
   linked_at BIGINT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_pg_telegram_links_user ON telegram_links(user_id, linked_at DESC);
 
 CREATE TABLE IF NOT EXISTS reminder_settings (
   user_id TEXT PRIMARY KEY,
@@ -313,6 +315,24 @@ export async function initPostgresAndHydrate(
     const client = await pool.connect();
     try {
       await client.query(POSTGRES_DDL);
+      // Migrate existing PostgreSQL telegram_links primary key from user_id to chat_id if needed so 1 user can link multiple Telegram accounts/groups
+      await client
+        .query(`
+          DO $$
+          BEGIN
+            IF EXISTS (
+              SELECT 1
+              FROM information_schema.key_column_usage
+              WHERE table_name = 'telegram_links'
+                AND column_name = 'user_id'
+                AND constraint_name = 'telegram_links_pkey'
+            ) THEN
+              ALTER TABLE telegram_links DROP CONSTRAINT telegram_links_pkey;
+              ALTER TABLE telegram_links ADD PRIMARY KEY (chat_id);
+            END IF;
+          END $$;
+        `)
+        .catch(() => undefined);
       pgConnected = true;
       console.log('Connected to PostgreSQL and verified schema tables.');
 
@@ -757,8 +777,8 @@ async function flushSnapshotToPostgres(snapshot: PostgresSnapshotPayload): Promi
         await client.query(
           `INSERT INTO telegram_links (user_id, chat_id, username, first_name, linked_at)
            VALUES ($1, $2, $3, $4, $5)
-           ON CONFLICT (user_id) DO UPDATE SET
-             chat_id = EXCLUDED.chat_id,
+           ON CONFLICT (chat_id) DO UPDATE SET
+             user_id = EXCLUDED.user_id,
              username = EXCLUDED.username,
              first_name = EXCLUDED.first_name,
              linked_at = EXCLUDED.linked_at`,

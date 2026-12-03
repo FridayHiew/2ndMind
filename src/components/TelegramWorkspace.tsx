@@ -108,21 +108,23 @@ export function TelegramWorkspace({
     void loadStatus();
   }, []);
 
-  // Automatically check for pairing completion while a pairing code is active
+  // Automatically check for pairing completion while a pairing code is active (even if 1+ accounts are already linked!)
   useEffect(() => {
-    if (!status?.activeCode || status.linkedAccount) return;
+    if (!status?.activeCode) return;
+    const prevCount = status.linkedAccounts?.length ?? (status.linkedAccount ? 1 : 0);
     const interval = window.setInterval(() => {
       void fetchTelegramStatus()
         .then((next) => {
+          const nextCount = next.linkedAccounts?.length ?? (next.linkedAccount ? 1 : 0);
           setStatus(next);
-          if (next.linkedAccount) {
-            onNotify(`Linked with Telegram user ${next.linkedAccount.firstName}!`);
+          if (!next.activeCode && nextCount >= prevCount && next.linkedAccount) {
+            onNotify(`✅ 已成功绑定 Telegram 账号/群组：${next.linkedAccount.firstName}！`);
           }
         })
         .catch(() => undefined);
-    }, 4000);
+    }, 3500);
     return () => window.clearInterval(interval);
-  }, [status?.activeCode, status?.linkedAccount, onNotify]);
+  }, [status?.activeCode, status?.linkedAccounts?.length, status?.linkedAccount, onNotify]);
 
   const handleTogglePolling = async (enabled: boolean) => {
     setBusyAction('polling');
@@ -170,14 +172,22 @@ export function TelegramWorkspace({
     }
   };
 
-  const handleUnlink = async () => {
-    setBusyAction('unlink');
+  const handleUnlink = async (chatId?: string, label?: string) => {
+    setBusyAction(chatId ? `unlink:${chatId}` : 'unlink');
     setError(null);
     try {
-      await unlinkTelegramApi();
+      const res = await unlinkTelegramApi(chatId);
       await onSyncFromTelegram();
-      setStatus((prev) => (prev ? { ...prev, linkedAccount: null } : prev));
-      onNotify('Telegram chat disconnected.');
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              linkedAccount: res.linkedAccount ?? null,
+              linkedAccounts: res.linkedAccounts ?? [],
+            }
+          : prev
+      );
+      onNotify(label ? `已解绑 ${label}` : '已解除全部 Telegram 绑定');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to disconnect Telegram chat.');
     } finally {
@@ -719,116 +729,190 @@ export function TelegramWorkspace({
               )}
             </section>
 
-            {/* Step 2: Account Pairing */}
-            <section className="bg-white border border-[#E5E2DC] rounded-xl p-6">
-              <div className="flex items-start justify-between gap-4 mb-4">
-                <div>
-                  <h2 className="font-editorial text-xl font-semibold text-[#1A1918]">
-                    第 2 步：绑定你的 Telegram 账号 (一次绑定 · 四 Bot 通用)
-                  </h2>
-                  <p className="text-xs text-[#5E5B56] mt-1">
-                    因为你在 Telegram 的个人 Chat ID 是唯一的，向任意一个 Bot 发送 <code className="font-mono">/link</code> 配对码后，4 个 Bot 都会自动认得你（记得在 Telegram 对其它 Bot 也点一次 Start）。
-                  </p>
-                </div>
-                <span
-                  className={`text-xs font-medium whitespace-nowrap px-2.5 py-1 rounded-md ${
-                    status?.linkedAccount
-                      ? 'bg-[#DCFCE7] text-[#166534]'
-                      : 'bg-[#F2F0EB] text-[#5E5B56]'
-                  }`}
-                >
-                  {status?.linkedAccount ? '✅ 已绑定' : '未绑定'}
-                </span>
-              </div>
-
-              {status?.linkedAccount ? (
-                <div className="space-y-4">
-                  <div className="p-4 bg-[#EEF4F0]/60 border border-[#1B4332]/20 rounded-lg text-xs space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#5E5B56]">已绑定 Telegram 用户</span>
-                      <span className="font-semibold text-[#1A1918]">
-                        {status.linkedAccount.firstName}
-                        {status.linkedAccount.username
-                          ? ` (@${status.linkedAccount.username})`
-                          : ''}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-[#5E5B56]">绑定时间</span>
-                      <span className="font-mono tabular-nums text-[#3E3C38]">
-                        {new Date(status.linkedAccount.linkedAt).toLocaleDateString('zh-CN', {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
-                      </span>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleUnlink()}
-                    disabled={busyAction === 'unlink'}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#B91C1C] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded-lg transition-colors cursor-pointer"
-                  >
-                    <Unlink className="w-3.5 h-3.5" />
-                    <span>
-                      {busyAction === 'unlink'
-                        ? '正在解除绑定…'
-                        : '解除 Telegram 账号绑定'}
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {status?.activeCode && (
-                    <div className="p-4 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg flex flex-wrap items-center justify-between gap-3">
+            {/* Step 2: Account & Multi-Device / Group Pairing */}
+            <section className="bg-white border border-[#E5E2DC] rounded-xl p-6 space-y-4">
+              {(() => {
+                const linkedList =
+                  status?.linkedAccounts && status.linkedAccounts.length > 0
+                    ? status.linkedAccounts
+                    : status?.linkedAccount
+                    ? [status.linkedAccount]
+                    : [];
+                return (
+                  <>
+                    <div className="flex items-start justify-between gap-4">
                       <div>
-                        <p className="text-[11px] text-[#5E5B56] mb-1">
-                          复制下方指令并发送给你的任意一个 Telegram Bot：
-                        </p>
-                        <code className="font-mono text-base font-semibold text-[#1B4332] tracking-wide">
-                          /link {status.activeCode.code}
-                        </code>
-                        <p className="text-[11px] text-[#7A766F] font-mono tabular-nums mt-1">
-                          有效期至{' '}
-                          {new Date(status.activeCode.expiresAt).toLocaleTimeString('en-US', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                        <h2 className="font-editorial text-xl font-semibold text-[#1A1918]">
+                          第 2 步：绑定 Telegram 账号与群组 (支持多账号 + Group 同时共用)
+                        </h2>
+                        <p className="text-xs text-[#5E5B56] mt-1 leading-relaxed">
+                          支持同时绑定 <strong>2 个或更多个人 Telegram 账号</strong> 以及 <strong>Telegram 群组 (Group)</strong>！每绑一个新账号或新群组，只需点击「生成新绑定配对码」，并在该账号或群里向任意 Bot 发送 <code className="font-mono">/link KB-XXXXXX</code> 即可（已有绑定不会被顶掉）。
                         </p>
                       </div>
+                      <span
+                        className={`text-xs font-medium whitespace-nowrap px-2.5 py-1 rounded-md ${
+                          linkedList.length > 0
+                            ? 'bg-[#DCFCE7] text-[#166534]'
+                            : 'bg-[#F2F0EB] text-[#5E5B56]'
+                        }`}
+                      >
+                        {linkedList.length > 0
+                          ? `✅ 已绑定 ${linkedList.length} 个账号/群组`
+                          : '未绑定'}
+                      </span>
+                    </div>
+
+                    {/* Active Pairing Code Banner (Available anytime so user can link 2nd/3rd account or Group) */}
+                    {status?.activeCode && (
+                      <div className="p-4 bg-[#FAF9F6] border border-[#1B4332]/30 rounded-lg flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                          <p className="text-[11px] text-[#5E5B56] mb-1">
+                            复制下方配对指令，用<strong>要绑定的 Telegram 账号</strong>私聊发给任意 Bot，或直接发在<strong>Telegram 群组 (Group)</strong> 里：
+                          </p>
+                          <code className="font-mono text-base font-semibold text-[#1B4332] tracking-wide">
+                            /link {status.activeCode.code}
+                          </code>
+                          <p className="text-[11px] text-[#7A766F] font-mono tabular-nums mt-1">
+                            此一次性配对码有效期至{' '}
+                            {new Date(status.activeCode.expiresAt).toLocaleTimeString('en-US', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}{' '}
+                            · 绑定成功后不会覆盖已有账号
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyCommand(status.activeCode!.code)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1A1918] bg-white border border-[#D5D1C8] hover:border-[#1B4332] rounded-lg transition-colors cursor-pointer"
+                        >
+                          {copiedCode ? (
+                            <Check className="w-3.5 h-3.5 text-[#166534]" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          <span>{copiedCode ? '已复制' : '复制指令'}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* List of All Currently Linked Telegram Accounts & Groups */}
+                    {linkedList.length > 0 && (
+                      <div className="space-y-2">
+                        <p className="text-xs font-semibold text-[#1A1918]">
+                          当前已连接的 Telegram 账号与群组（所有定点提醒与闹钟会同步推送至以下全部会话）：
+                        </p>
+                        <div className="space-y-2">
+                          {linkedList.map((acc) => {
+                            const isGroup = acc.chatId.startsWith('-');
+                            const itemBusy = busyAction === `unlink:${acc.chatId}`;
+                            return (
+                              <div
+                                key={acc.chatId}
+                                className="p-3.5 bg-[#EEF4F0]/60 border border-[#1B4332]/20 rounded-lg text-xs flex flex-wrap items-center justify-between gap-3"
+                              >
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-semibold text-[#1A1918]">
+                                      {acc.firstName}
+                                      {acc.username ? ` (@${acc.username})` : ''}
+                                    </span>
+                                    <span
+                                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                                        isGroup
+                                          ? 'bg-[#DBEAFE] text-[#1E40AF]'
+                                          : 'bg-[#DCFCE7] text-[#166534]'
+                                      }`}
+                                    >
+                                      {isGroup ? 'Telegram 群组 (Group)' : '个人私聊账号'}
+                                    </span>
+                                  </div>
+                                  <p className="text-[11px] font-mono text-[#5E5B56]">
+                                    Chat ID: {acc.chatId} · 绑定于{' '}
+                                    {new Date(acc.linkedAt).toLocaleDateString('zh-CN', {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      year: 'numeric',
+                                    })}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleUnlink(acc.chatId, acc.firstName)}
+                                  disabled={itemBusy || busyAction === 'unlink'}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-[#B91C1C] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded-md transition-colors cursor-pointer"
+                                >
+                                  <Unlink className="w-3 h-3" />
+                                  <span>{itemBusy ? '解绑中…' : '解绑此项'}</span>
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Action Buttons: Generate Code for Next Account/Group + Optional Unlink All */}
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1">
                       <button
                         type="button"
-                        onClick={() => void handleCopyCommand(status.activeCode!.code)}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1A1918] bg-white border border-[#D5D1C8] hover:border-[#1B4332] rounded-lg transition-colors cursor-pointer"
+                        onClick={() => void handleGenerateCode()}
+                        disabled={busyAction === 'code'}
+                        className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
                       >
-                        {copiedCode ? (
-                          <Check className="w-3.5 h-3.5 text-[#166534]" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedCode ? '已复制' : '复制指令'}</span>
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>
+                          {busyAction === 'code'
+                            ? '正在生成…'
+                            : status?.activeCode
+                            ? '重新生成新配对码'
+                            : linkedList.length > 0
+                            ? '➕ 生成新配对码 (绑定第 2 个账号或 Telegram 群组)'
+                            : '生成 6 位绑定配对码'}
+                        </span>
                       </button>
-                    </div>
-                  )}
 
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerateCode()}
-                    disabled={busyAction === 'code'}
-                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    <span>
-                      {busyAction === 'code'
-                        ? '正在生成…'
-                        : status?.activeCode
-                        ? '重新生成新配对码'
-                        : '生成 6 位绑定配对码'}
-                    </span>
-                  </button>
-                </div>
-              )}
+                      {linkedList.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleUnlink()}
+                          disabled={busyAction === 'unlink'}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#B91C1C] bg-white border border-[#FECACA] hover:bg-[#FEF2F2] rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                          <span>
+                            {busyAction === 'unlink' ? '正在解绑…' : '一键解绑全部'}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Group Chat & Multi-Account Setup Tip Box */}
+                    <div className="p-3.5 bg-[#FAF9F6] border border-[#E5E2DC] rounded-lg text-xs text-[#3E3C38] space-y-1.5 leading-relaxed">
+                      <p className="font-semibold text-[#1A1918]">
+                        👥 为什么把 Bot 拉进 Telegram 群组 (Group) 后它默认不说话？怎么解决？
+                      </p>
+                      <p>
+                        1. <strong>先绑定群组 Chat ID：</strong>每个 Telegram 群组有独立的负数群 ID（如 <code className="font-mono">-100...</code>）。把 Bot 拉进群后，点上方「生成新配对码」，在<strong>群里</strong>发送一次 <code className="font-mono">/link KB-XXXXXX</code> 即可把该群绑定进来。
+                      </p>
+                      <p>
+                        2. <strong>解除 Telegram 群组隐私拦截 (Group Privacy)：</strong>Telegram 官方默认开启了 Bot 群隐私模式（非管理员 Bot 在群里收不到普通文字和语音，只能收到 <code className="font-mono">/</code> 开头的指令）。你只需做以下<strong>任意一项</strong>，Bot 就能在群里秒回所有普通说话和🎙️语音：
+                      </p>
+                      <ul className="list-disc pl-5 space-y-0.5 text-[11px] text-[#5E5B56]">
+                        <li>
+                          <strong>方法 A（最简单，强烈推荐）：</strong>打开你的 Telegram 群组设置 → 将拉进去的 Bot 设为<strong>「群管理员 (Admin)」</strong>。设为管理员后，Bot 就能直接听到群里的每一句文字和🎙️语音！
+                        </li>
+                        <li>
+                          <strong>方法 B（在 @BotFather 永久关闭隐私限制）：</strong>在 Telegram 给 <code className="font-mono">@BotFather</code> 发送 <code className="font-mono">/setprivacy</code> → 选择你的 Bot → 点击 <strong>Disable</strong>（关闭后先把 Bot 移出群再重新拉进群即生效）。
+                        </li>
+                        <li>
+                          <strong>方法 C（不改设置直接用）：</strong>在群里对 Bot 说话时加上 <code className="font-mono">/</code> 或 <code className="font-mono">@Bot用户名</code>（如 <code className="font-mono">/remind 12月19号 chun Yew wedding</code> 或 <code className="font-mono">@你的Bot 提醒我明天开会</code>），系统现已支持自动识别群内 <code className="font-mono">@Bot</code> 提及！
+                        </li>
+                      </ul>
+                    </div>
+                  </>
+                );
+              })()}
             </section>
 
             {/* Step 3: Collapsible Bot Commands & Upload Guide */}

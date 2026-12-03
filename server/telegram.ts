@@ -58,6 +58,7 @@ import {
   getProjectByNumber,
   getTelegramLinkByChat,
   getTelegramLinkByUser,
+  getTelegramLinksByUser,
   getUserCollectionsSummary,
   getUserIndexStats,
   getUserProjects,
@@ -222,10 +223,22 @@ export interface TelegramBotInfo extends SingleBotStatusInfo {
 }
 
 export interface IncomingTelegramPayload {
-  chat?: { id?: number | string };
+  chat?: {
+    id?: number | string;
+    type?: 'private' | 'group' | 'supergroup' | 'channel';
+    title?: string;
+  };
   text?: string;
   caption?: string;
-  from?: { username?: string; first_name?: string };
+  from?: { id?: number | string; username?: string; first_name?: string; is_bot?: boolean };
+  new_chat_members?: Array<{
+    id?: number | string;
+    is_bot?: boolean;
+    username?: string;
+    first_name?: string;
+  }>;
+  group_chat_created?: boolean;
+  supergroup_chat_created?: boolean;
   voice?: {
     file_id: string;
     mime_type?: string;
@@ -251,6 +264,22 @@ export interface IncomingTelegramPayload {
     width?: number;
     height?: number;
   }>;
+}
+
+/**
+ * Strips `@bot_username` suffixes from Telegram group commands (e.g. `/start@my_bot` -> `/start`,
+ * `/link@my_bot KB-123456` -> `/link KB-123456`, `/1@my_bot` -> `/1`) and strips leading `@bot_username`
+ * mentions (e.g. `@my_bot 提醒我12点吃饭` -> `提醒我12点吃饭`) so all natural-language and slash commands
+ * work identically in Telegram group chats and private chats.
+ */
+function normalizeTelegramGroupText(rawText: string): string {
+  if (!rawText) return '';
+  let text = rawText.trim();
+  // 1. Strip @botname from leading slash command: `/cmd@bot_username args` -> `/cmd args`
+  text = text.replace(/^(\/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+(?=\s|$)/, '$1');
+  // 2. Strip leading `@bot_username` mention when user tags the bot in a group: `@my_bot 提醒我...` -> `提醒我...`
+  text = text.replace(/^@[a-zA-Z0-9_]{3,}\s*[:：，,]?\s*/, '');
+  return text.trim();
 }
 
 export interface IncomingTelegramCallbackQuery {
@@ -395,11 +424,49 @@ export async function handleIncomingTelegramPayload(
   const chatId = message?.chat?.id !== undefined ? String(message.chat.id) : '';
   if (!chatId) return;
 
+  const chatType = message?.chat?.type || (chatId.startsWith('-') ? 'group' : 'private');
+  const isGroupChat = chatType === 'group' || chatType === 'supergroup' || chatId.startsWith('-');
+  const groupTitle = typeof message?.chat?.title === 'string' ? message.chat.title.trim() : '';
+
   const username = typeof message?.from?.username === 'string' ? message.from.username : '';
-  const firstName =
+  const senderFirstName =
     typeof message?.from?.first_name === 'string' ? message.from.first_name : 'User';
-  const text = typeof message?.text === 'string' ? message.text : '';
-  const caption = typeof message?.caption === 'string' ? message.caption : '';
+  const firstName = isGroupChat && groupTitle ? groupTitle : senderFirstName;
+  const rawText = typeof message?.text === 'string' ? message.text : '';
+  const text = normalizeTelegramGroupText(rawText);
+  const rawCaption = typeof message?.caption === 'string' ? message.caption : '';
+  const caption = normalizeTelegramGroupText(rawCaption);
+
+  // If the bot was just added to a Telegram Group or a new group was created with the bot, send an immediate setup & usage guide!
+  const addedBots = Array.isArray(message.new_chat_members)
+    ? message.new_chat_members.filter((m) => m?.is_bot)
+    : [];
+  if (
+    isGroupChat &&
+    !text &&
+    !message.voice &&
+    !message.audio &&
+    !message.document &&
+    !message.photo &&
+    (addedBots.length > 0 || message.group_chat_created || message.supergroup_chat_created)
+  ) {
+    const existingLink = getTelegramLinkByChat(chatId);
+    const welcomeHtml = [
+      `👋 <b>你好！我已加入群组「${escapeHtml(groupTitle || '本群')}」</b>`,
+      '',
+      existingLink
+        ? `✅ <b>本群已绑定账号</b>，群成员可以直接在群里发送指令或语音消息！`
+        : `🔗 <b>第 1 步（绑定本群）：</b>请打开 KnowledgeBot 网页端 → <b>Telegram 机器人</b> → 点击「生成 6 位绑定配对码」，然后在群里发送：\n<code>/link KB-XXXXXX</code>`,
+      '',
+      `💡 <b>重要提示（让 Bot 在群里直接听懂普通说话 &amp; 语音）：</b>`,
+      `Telegram 默认开启了群组隐私模式 (Group Privacy)，导致未设为管理员的 Bot 在群里只能收到 <code>/</code> 开头的指令。只需以下任选一种即可让 Bot 响应所有消息：`,
+      `1️⃣ <b>最简单（推荐）：</b>在群设置里将本 Bot 设为 <b>群管理员 (Admin)</b>（开启后群里直接发文字或🎙️语音都能秒回！）`,
+      `2️⃣ 或者在说话前加上 <code>/</code> 或 <code>@Bot名字</code>（例如：<code>/remind 12月19号 chun Yew wedding</code> 或 <code>@Bot 提醒我明天开会</code>）`,
+      `3️⃣ 或者在 Telegram 打开 <code>@BotFather</code> → 发送 <code>/setprivacy</code> → 选择本 Bot → 选择 <code>Disable</code>`,
+    ].join('\n');
+    await sendTelegramHtmlMessage(chatId, welcomeHtml, undefined, token);
+    return;
+  }
 
   const isAudioDoc = Boolean(
     message.document?.mime_type && message.document.mime_type.toLowerCase().startsWith('audio/')
@@ -1544,18 +1611,20 @@ export async function sendImmediateReminderDigestToTelegram(
         : formatAllPendingTasksMessage(allPending, myt.dateStr);
   }
 
-  const link = getTelegramLinkByUser(userId);
+  const links = getTelegramLinksByUser(userId);
   const deliveryToken = getActiveReminderDeliveryToken();
-  if (link && deliveryToken) {
-    await sendTelegramHtmlMessage(
-      link.chatId,
-      formatted.htmlText,
-      formatted.inlineKeyboard,
-      deliveryToken
-    );
+  if (links.length > 0 && deliveryToken) {
+    for (const link of links) {
+      await sendTelegramHtmlMessage(
+        link.chatId,
+        formatted.htmlText,
+        formatted.inlineKeyboard,
+        deliveryToken
+      );
+    }
     recordTelegramActivity({
       userId,
-      chatId: link.chatId,
+      chatId: links[0].chatId,
       question:
         mode === 'weekly'
           ? '[📊 本周总结 & 下周预览推送]'
@@ -1692,17 +1761,27 @@ export async function runReminderSchedulerTick(): Promise<void> {
   const myt = getMalaysiaDateTime(nowMs);
   const tomorrowMyt = getTomorrowMalaysiaDate(nowMs);
 
-  for (const link of links) {
+  // Group linked chats by userId so if a user linked 2+ Telegram accounts or group chats,
+  // every linked chat receives the scheduled alarm/digest without prematurely marking the task as notified after the first chat!
+  const linksByUser = new Map<string, typeof links>();
+  for (const l of links) {
+    const list = linksByUser.get(l.userId) || [];
+    list.push(l);
+    linksByUser.set(l.userId, list);
+  }
+
+  for (const [userId, userLinks] of linksByUser.entries()) {
+    const primaryLink = userLinks[0];
     try {
-      const allPending = getPendingRemindersForUser(link.userId);
-      const dueOrOverdue = getPendingRemindersDueOnOrBefore(link.userId, myt.dateStr);
+      const allPending = getPendingRemindersForUser(userId);
+      const dueOrOverdue = getPendingRemindersDueOnOrBefore(userId, myt.dateStr);
 
       // 1. Check Snoozed Reminders (snoozeUntil <= nowMs) -> ALARM RINGS!
       const dueSnoozed = allPending.filter(
         (r) => typeof r.snoozeUntil === 'number' && r.snoozeUntil > 0 && r.snoozeUntil <= nowMs
       );
       for (const task of dueSnoozed) {
-        clearReminderSnoozeAndMarkAlerted(link.userId, task.id);
+        clearReminderSnoozeAndMarkAlerted(userId, task.id);
         const recBadge = formatRecurrenceBadge(task.recurrence);
         const htmlSnoozeAlert = [
           `🔔 <b>延后提醒时间到（${myt.timeStr} MYT）</b>`,
@@ -1715,16 +1794,18 @@ export async function runReminderSchedulerTick(): Promise<void> {
           .filter(Boolean)
           .join('\n');
 
-        await sendTelegramHtmlMessage(
-          link.chatId,
-          htmlSnoozeAlert,
-          buildAlarmButtons(task),
-          deliveryToken
-        );
+        for (const targetLink of userLinks) {
+          await sendTelegramHtmlMessage(
+            targetLink.chatId,
+            htmlSnoozeAlert,
+            buildAlarmButtons(task),
+            deliveryToken
+          );
+        }
 
         recordTelegramActivity({
-          userId: link.userId,
-          chatId: link.chatId,
+          userId,
+          chatId: primaryLink.chatId,
           question: `[🔔 Snooze 再次提醒] ${task.title}`,
           answerPreview: `Triggered at ${myt.timeStr} MYT`,
           citationCount: 1,
@@ -1748,7 +1829,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
         const triggerMinutes = taskMinutes - 5;
 
         if (myt.totalMinutes >= triggerMinutes && myt.totalMinutes <= taskMinutes + 15) {
-          markReminderPreNotified(link.userId, task.id);
+          markReminderPreNotified(userId, task.id);
           const preTimeStr = subtractFiveMinutes(task.dueTime!);
           const recBadge = formatRecurrenceBadge(task.recurrence);
           const htmlAlert = [
@@ -1763,16 +1844,18 @@ export async function runReminderSchedulerTick(): Promise<void> {
             .filter(Boolean)
             .join('\n');
 
-          await sendTelegramHtmlMessage(
-            link.chatId,
-            htmlAlert,
-            buildAlarmButtons(task),
-            deliveryToken
-          );
+          for (const targetLink of userLinks) {
+            await sendTelegramHtmlMessage(
+              targetLink.chatId,
+              htmlAlert,
+              buildAlarmButtons(task),
+              deliveryToken
+            );
+          }
 
           recordTelegramActivity({
-            userId: link.userId,
-            chatId: link.chatId,
+            userId,
+            chatId: primaryLink.chatId,
             question: `[⏰ ${preTimeStr} 提前5分钟提醒] ${task.title}`,
             answerPreview: `Scheduled for ${task.dueDate} ${task.dueTime}`,
             citationCount: 1,
@@ -1782,7 +1865,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
       }
 
       // 2b. Check 5-Minute Unanswered Auto-Retry (up to 3 repeats if no response within 5 mins) -> ALARM RINGS!
-      const refreshedPending = getPendingRemindersForUser(link.userId);
+      const refreshedPending = getPendingRemindersForUser(userId);
       const dueAutoRetries = refreshedPending.filter(
         (r) =>
           r.awaitingResponse &&
@@ -1793,7 +1876,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
       );
 
       for (const task of dueAutoRetries) {
-        const updatedTask = recordReminderAutoRetry(link.userId, task.id);
+        const updatedTask = recordReminderAutoRetry(userId, task.id);
         if (!updatedTask) continue;
         const attemptNum = updatedTask.autoRetryCount;
         const isFinalRetry = attemptNum >= MAX_AUTO_RETRIES;
@@ -1813,16 +1896,18 @@ export async function runReminderSchedulerTick(): Promise<void> {
           .filter(Boolean)
           .join('\n');
 
-        await sendTelegramHtmlMessage(
-          link.chatId,
-          htmlRetryAlert,
-          buildAlarmButtons(updatedTask),
-          deliveryToken
-        );
+        for (const targetLink of userLinks) {
+          await sendTelegramHtmlMessage(
+            targetLink.chatId,
+            htmlRetryAlert,
+            buildAlarmButtons(updatedTask),
+            deliveryToken
+          );
+        }
 
         recordTelegramActivity({
-          userId: link.userId,
-          chatId: link.chatId,
+          userId,
+          chatId: primaryLink.chatId,
           question: `[🔁 5分钟未回应追呼 ${attemptNum}/${MAX_AUTO_RETRIES}] ${updatedTask.title}`,
           answerPreview: isFinalRetry
             ? `Final retry (${MAX_AUTO_RETRIES}/${MAX_AUTO_RETRIES}) sent at ${myt.timeStr} MYT — auto-follow-up stopped.`
@@ -1833,7 +1918,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
       }
 
       // 3. Check User's Configured Today Digest Times (default ["08:00", "12:00"])
-      const settings = getUserReminderSettings(link.userId);
+      const settings = getUserReminderSettings(userId);
       for (let i = 0; i < settings.todayDigestTimes.length; i++) {
         const slotTime = settings.todayDigestTimes[i];
         const m = slotTime.match(/^(\d{2}):(\d{2})$/);
@@ -1845,25 +1930,27 @@ export async function runReminderSchedulerTick(): Promise<void> {
         if (
           myt.totalMinutes >= slotMins &&
           myt.totalMinutes <= slotMins + 90 &&
-          !hasDigestBeenSent(link.userId, myt.dateStr, slotKey)
+          !hasDigestBeenSent(userId, myt.dateStr, slotKey)
         ) {
-          markDigestSent(link.userId, myt.dateStr, slotKey);
-          const stillPending = getPendingRemindersDueOnOrBefore(link.userId, myt.dateStr);
+          markDigestSent(userId, myt.dateStr, slotKey);
+          const stillPending = getPendingRemindersDueOnOrBefore(userId, myt.dateStr);
           if (stillPending.length > 0) {
             const label =
               i === 0
                 ? `🌅 ${slotTime} 今日待办提醒`
                 : `☀️ ${slotTime} 未完成待办复查提醒`;
             const digest = formatDigestMessage(stillPending, myt.dateStr, label);
-            await sendTelegramHtmlMessage(
-              link.chatId,
-              digest.htmlText,
-              digest.inlineKeyboard,
-              deliveryToken
-            );
+            for (const targetLink of userLinks) {
+              await sendTelegramHtmlMessage(
+                targetLink.chatId,
+                digest.htmlText,
+                digest.inlineKeyboard,
+                deliveryToken
+              );
+            }
             recordTelegramActivity({
-              userId: link.userId,
-              chatId: link.chatId,
+              userId,
+              chatId: primaryLink.chatId,
               question: `[${label}] ${myt.dateStr}`,
               answerPreview: `${stillPending.length} pending tasks`,
               citationCount: stillPending.length,
@@ -1883,15 +1970,15 @@ export async function runReminderSchedulerTick(): Promise<void> {
           if (
             myt.totalMinutes >= tmMins &&
             myt.totalMinutes <= tmMins + 90 &&
-            !hasDigestBeenSent(link.userId, myt.dateStr, tmKey)
+            !hasDigestBeenSent(userId, myt.dateStr, tmKey)
           ) {
-            markDigestSent(link.userId, myt.dateStr, tmKey);
+            markDigestSent(userId, myt.dateStr, tmKey);
             const tomorrowTasks = getPendingRemindersForExactDate(
-              link.userId,
+              userId,
               tomorrowMyt.dateStr
             );
             const todayUnfinished = getPendingRemindersDueOnOrBefore(
-              link.userId,
+              userId,
               myt.dateStr
             );
             if (tomorrowTasks.length > 0 || todayUnfinished.length > 0) {
@@ -1900,15 +1987,17 @@ export async function runReminderSchedulerTick(): Promise<void> {
                 tomorrowMyt.dateStr,
                 todayUnfinished.length
               );
-              await sendTelegramHtmlMessage(
-                link.chatId,
-                preview.htmlText,
-                preview.inlineKeyboard,
-                deliveryToken
-              );
+              for (const targetLink of userLinks) {
+                await sendTelegramHtmlMessage(
+                  targetLink.chatId,
+                  preview.htmlText,
+                  preview.inlineKeyboard,
+                  deliveryToken
+                );
+              }
               recordTelegramActivity({
-                userId: link.userId,
-                chatId: link.chatId,
+                userId,
+                chatId: primaryLink.chatId,
                 question: `[🌙 ${settings.tomorrowDigestTime} 明日待办预告] ${tomorrowMyt.dateStr}`,
                 answerPreview: `${tomorrowTasks.length} tomorrow tasks`,
                 citationCount: tomorrowTasks.length,
@@ -1923,20 +2012,22 @@ export async function runReminderSchedulerTick(): Promise<void> {
             myt.weekdayIndex === 0 &&
             myt.totalMinutes >= tmMins &&
             myt.totalMinutes <= tmMins + 90 &&
-            !hasDigestBeenSent(link.userId, myt.dateStr, weeklyKey)
+            !hasDigestBeenSent(userId, myt.dateStr, weeklyKey)
           ) {
-            markDigestSent(link.userId, myt.dateStr, weeklyKey);
-            const weeklyReport = formatWeeklySummaryMessage(link.userId, nowMs);
+            markDigestSent(userId, myt.dateStr, weeklyKey);
+            const weeklyReport = formatWeeklySummaryMessage(userId, nowMs);
             if (weeklyReport.taskCount > 0) {
-              await sendTelegramHtmlMessage(
-                link.chatId,
-                weeklyReport.htmlText,
-                weeklyReport.inlineKeyboard,
-                deliveryToken
-              );
+              for (const targetLink of userLinks) {
+                await sendTelegramHtmlMessage(
+                  targetLink.chatId,
+                  weeklyReport.htmlText,
+                  weeklyReport.inlineKeyboard,
+                  deliveryToken
+                );
+              }
               recordTelegramActivity({
-                userId: link.userId,
-                chatId: link.chatId,
+                userId,
+                chatId: primaryLink.chatId,
                 question: `[📊 周日晚间总结 & 下周日程预览] ${myt.dateStr}`,
                 answerPreview: weeklyReport.plainText.slice(0, 200),
                 citationCount: weeklyReport.taskCount,
@@ -1952,7 +2043,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
       // ======================================================================
       const projectDeliveryToken = getActiveProjectDeliveryToken();
       if (projectDeliveryToken) {
-        const allProjectTasks = getUserProjectTasks(link.userId).filter(
+        const allProjectTasks = getUserProjectTasks(userId).filter(
           (t) => t.status === 'pending'
         );
 
@@ -1961,7 +2052,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
           (t) => typeof t.snoozeUntil === 'number' && t.snoozeUntil > 0 && t.snoozeUntil <= nowMs
         );
         for (const ptask of dueSnoozedProjTasks) {
-          clearProjectTaskSnoozeAndMarkAlerted(link.userId, ptask.id);
+          clearProjectTaskSnoozeAndMarkAlerted(userId, ptask.id);
           const htmlSnooze = [
             `🔔 <b>项目待办延后提醒时间到（${myt.timeStr} MYT）</b>`,
             `• 项目：<code>[#${ptask.projectNumber} ${escapeHtml(ptask.projectName)}]</code>`,
@@ -1973,12 +2064,14 @@ export async function runReminderSchedulerTick(): Promise<void> {
             .filter(Boolean)
             .join('\n');
 
-          await sendTelegramHtmlMessage(
-            link.chatId,
-            htmlSnooze,
-            buildProjectTaskAlarmButtons(ptask),
-            projectDeliveryToken
-          );
+          for (const targetLink of userLinks) {
+            await sendTelegramHtmlMessage(
+              targetLink.chatId,
+              htmlSnooze,
+              buildProjectTaskAlarmButtons(ptask),
+              projectDeliveryToken
+            );
+          }
         }
 
         // 6b. 5-Minute Advance Alert for Timed Project Tasks due today
@@ -1997,7 +2090,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
           const triggerMinutes = taskMinutes - 5;
 
           if (myt.totalMinutes >= triggerMinutes && myt.totalMinutes <= taskMinutes + 15) {
-            markProjectTaskPreNotified(link.userId, ptask.id);
+            markProjectTaskPreNotified(userId, ptask.id);
             const preTimeStr = subtractFiveMinutes(ptask.dueTime!);
             const htmlAlert = [
               `⏰ <b>项目待办即将到期（5分钟后 · ${escapeHtml(ptask.dueTime!)}）</b>`,
@@ -2007,16 +2100,18 @@ export async function runReminderSchedulerTick(): Promise<void> {
               `• 提醒点：<code>${preTimeStr} MYT</code>`,
             ].join('\n');
 
-            await sendTelegramHtmlMessage(
-              link.chatId,
-              htmlAlert,
-              buildProjectTaskAlarmButtons(ptask),
-              projectDeliveryToken
-            );
+            for (const targetLink of userLinks) {
+              await sendTelegramHtmlMessage(
+                targetLink.chatId,
+                htmlAlert,
+                buildProjectTaskAlarmButtons(ptask),
+                projectDeliveryToken
+              );
+            }
 
             recordTelegramActivity({
-              userId: link.userId,
-              chatId: link.chatId,
+              userId,
+              chatId: primaryLink.chatId,
               question: `[🗂️ 项目闹钟 ${ptask.displayCode}] ${ptask.projectName}: ${ptask.title}`,
               answerPreview: `Due ${ptask.dueDate} ${ptask.dueTime}`,
               citationCount: 1,
@@ -2026,7 +2121,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
         }
 
         // 6c. 5-Minute x 3 Auto-Retry for Unanswered Project Task Alarms
-        const refreshedProjTasks = getUserProjectTasks(link.userId).filter(
+        const refreshedProjTasks = getUserProjectTasks(userId).filter(
           (t) => t.status === 'pending'
         );
         const dueProjAutoRetries = refreshedProjTasks.filter(
@@ -2039,7 +2134,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
         );
 
         for (const ptask of dueProjAutoRetries) {
-          const updatedPtask = recordProjectTaskAutoRetry(link.userId, ptask.id);
+          const updatedPtask = recordProjectTaskAutoRetry(userId, ptask.id);
           if (!updatedPtask) continue;
           const attemptNum = updatedPtask.autoRetryCount;
           const isFinalRetry = attemptNum >= MAX_AUTO_RETRIES;
@@ -2058,12 +2153,14 @@ export async function runReminderSchedulerTick(): Promise<void> {
             .filter(Boolean)
             .join('\n');
 
-          await sendTelegramHtmlMessage(
-            link.chatId,
-            htmlRetry,
-            buildProjectTaskAlarmButtons(updatedPtask),
-            projectDeliveryToken
-          );
+          for (const targetLink of userLinks) {
+            await sendTelegramHtmlMessage(
+              targetLink.chatId,
+              htmlRetry,
+              buildProjectTaskAlarmButtons(updatedPtask),
+              projectDeliveryToken
+            );
+          }
         }
 
         // 6d. Daily 08:00 AM (MYT UTC+8) All-Projects Pending To-Do Digest (1 message per project)
@@ -2072,30 +2169,32 @@ export async function runReminderSchedulerTick(): Promise<void> {
         if (
           myt.totalMinutes >= eightAmMinutes &&
           myt.totalMinutes <= eightAmMinutes + 90 &&
-          !hasDigestBeenSent(link.userId, myt.dateStr, projectMorningSlot)
+          !hasDigestBeenSent(userId, myt.dateStr, projectMorningSlot)
         ) {
-          markDigestSent(link.userId, myt.dateStr, projectMorningSlot);
+          markDigestSent(userId, myt.dateStr, projectMorningSlot);
           if (refreshedProjTasks.length > 0) {
-            const multi = formatAllProjectsSeparateMessages(link.userId, true);
-            await sendTelegramHtmlMessage(
-              link.chatId,
-              multi.htmlText,
-              undefined,
-              projectDeliveryToken
-            );
-            if (multi.extraMessages && multi.extraMessages.length > 0) {
-              for (const extra of multi.extraMessages) {
-                await sendTelegramHtmlMessage(
-                  link.chatId,
-                  extra.htmlText,
-                  undefined,
-                  projectDeliveryToken
-                );
+            const multi = formatAllProjectsSeparateMessages(userId, true);
+            for (const targetLink of userLinks) {
+              await sendTelegramHtmlMessage(
+                targetLink.chatId,
+                multi.htmlText,
+                undefined,
+                projectDeliveryToken
+              );
+              if (multi.extraMessages && multi.extraMessages.length > 0) {
+                for (const extra of multi.extraMessages) {
+                  await sendTelegramHtmlMessage(
+                    targetLink.chatId,
+                    extra.htmlText,
+                    undefined,
+                    projectDeliveryToken
+                  );
+                }
               }
             }
             recordTelegramActivity({
-              userId: link.userId,
-              chatId: link.chatId,
+              userId,
+              chatId: primaryLink.chatId,
               question: `[🗂️ 08:00 工作项目待办早报] ${myt.dateStr}`,
               answerPreview: `${refreshedProjTasks.length} pending project tasks across ${multi.projectCount} projects`,
               citationCount: refreshedProjTasks.length,
@@ -2105,7 +2204,7 @@ export async function runReminderSchedulerTick(): Promise<void> {
         }
       }
     } catch (err) {
-      console.error('Reminder scheduler error for user', link.userId, err);
+      console.error('Reminder scheduler error for user', userId, err);
     }
   }
 }
@@ -2293,16 +2392,18 @@ export async function sendImmediateProjectDigestToTelegram(
     };
   }
 
-  const link = getTelegramLinkByUser(userId);
+  const links = getTelegramLinksByUser(userId);
   const token = getActiveProjectDeliveryToken();
-  if (link && token) {
-    await sendTelegramHtmlMessage(link.chatId, multi.htmlText, undefined, token);
-    for (const extra of multi.extraMessages) {
-      await sendTelegramHtmlMessage(link.chatId, extra.htmlText, undefined, token);
+  if (links.length > 0 && token) {
+    for (const link of links) {
+      await sendTelegramHtmlMessage(link.chatId, multi.htmlText, undefined, token);
+      for (const extra of multi.extraMessages) {
+        await sendTelegramHtmlMessage(link.chatId, extra.htmlText, undefined, token);
+      }
     }
     recordTelegramActivity({
       userId,
-      chatId: link.chatId,
+      chatId: links[0].chatId,
       question: '[🗂️ 08:00 工作项目早报测试推送]',
       answerPreview: `${multi.totalPendingTasks} tasks across ${multi.projectCount} projects`,
       citationCount: multi.totalPendingTasks,
@@ -2925,7 +3026,7 @@ export async function processTelegramMessage(params: {
     simulatedUserId,
     botRole = 'unified',
   } = params;
-  const trimmed = params.text.trim();
+  const trimmed = normalizeTelegramGroupText(params.text);
 
   if (!trimmed || trimmed === '/start' || trimmed === '/help') {
     if (botRole === 'reminder') {
@@ -3090,8 +3191,10 @@ export async function processTelegramMessage(params: {
     : getTelegramLinkByChat(chatId)?.userId;
 
   if (!resolvedUserId) {
-    const msg =
-      'This Telegram chat is not linked to a KnowledgeBot account yet.\n\nOpen KnowledgeBot → Telegram Bot, click "Generate Pairing Code", and send:\n/link KB-XXXXXX';
+    const isGroupChat = chatId.startsWith('-');
+    const msg = isGroupChat
+      ? '👥 本 Telegram 群组尚未绑定到 KnowledgeBot 账号。\n\n请打开 KnowledgeBot 网页端 → Telegram 机器人 → 点击「生成 6 位绑定配对码」，然后在群里发送：\n/link KB-XXXXXX\n\n💡 提示：把 Bot 设为「群管理员 (Admin)」或在 @BotFather 关闭 Group Privacy (/setprivacy -> Disable)，Bot 就能在群里直接听懂普通文字和🎙️语音消息！'
+      : 'This Telegram chat is not linked to a KnowledgeBot account yet.\n\nOpen KnowledgeBot → Telegram Bot, click "Generate Pairing Code", and send:\n/link KB-XXXXXX';
     return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
   }
 

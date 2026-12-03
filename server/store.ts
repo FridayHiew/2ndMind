@@ -85,12 +85,14 @@ db.exec(`
   );
 
   CREATE TABLE IF NOT EXISTS telegram_links (
-    user_id TEXT PRIMARY KEY,
-    chat_id TEXT UNIQUE NOT NULL,
+    user_id TEXT NOT NULL,
+    chat_id TEXT PRIMARY KEY,
     username TEXT NOT NULL,
     first_name TEXT NOT NULL,
     linked_at INTEGER NOT NULL
   );
+
+  CREATE INDEX IF NOT EXISTS idx_telegram_links_user ON telegram_links(user_id, linked_at DESC);
 
   CREATE TABLE IF NOT EXISTS telegram_pairing_codes (
     code TEXT PRIMARY KEY,
@@ -273,6 +275,33 @@ ensureColumn('reminders', 'phone_call', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('reminder_settings', 'callmebot_user', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('reminder_settings', 'telegram_unlinked_at', 'INTEGER NOT NULL DEFAULT 0');
 
+// Migrate pre-existing telegram_links table if user_id was the PRIMARY KEY (so 1 user can link multiple Telegram accounts & groups)
+try {
+  const tgCols = db.prepare('PRAGMA table_info(telegram_links)').all() as Array<{
+    name: string;
+    pk: number;
+  }>;
+  const userIdPk = tgCols.find((c) => c.name === 'user_id')?.pk === 1;
+  if (userIdPk) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS telegram_links_v2 (
+        user_id TEXT NOT NULL,
+        chat_id TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        first_name TEXT NOT NULL,
+        linked_at INTEGER NOT NULL
+      );
+      INSERT OR REPLACE INTO telegram_links_v2 (user_id, chat_id, username, first_name, linked_at)
+        SELECT user_id, chat_id, username, first_name, linked_at FROM telegram_links;
+      DROP TABLE telegram_links;
+      ALTER TABLE telegram_links_v2 RENAME TO telegram_links;
+      CREATE INDEX IF NOT EXISTS idx_telegram_links_user ON telegram_links(user_id, linked_at DESC);
+    `);
+  }
+} catch (err) {
+  console.warn('telegram_links schema migration check:', err);
+}
+
 const persistentBackupPath = path.join(dataDir, 'persistent_state_backup.json');
 const legacyPersistentBackupPath = path.resolve(
   process.cwd(),
@@ -433,8 +462,8 @@ function restoreStateFromPersistentBackup(): void {
         for (const l of parsed.telegramLinks) {
           if (!l?.user_id || !l?.chat_id) continue;
           const existing = db
-            .prepare('SELECT user_id FROM telegram_links WHERE user_id = ?')
-            .get(l.user_id) as { user_id: string } | undefined;
+            .prepare('SELECT chat_id FROM telegram_links WHERE chat_id = ?')
+            .get(l.chat_id) as { chat_id: string } | undefined;
           const settingsRow = db
             .prepare('SELECT telegram_unlinked_at FROM reminder_settings WHERE user_id = ?')
             .get(l.user_id) as { telegram_unlinked_at: number } | undefined;
@@ -1586,44 +1615,59 @@ export function redeemPairingCode(
     };
   }
 
+  const isGroupChat = chatId.startsWith('-');
+  const displayLabel = isGroupChat
+    ? firstName && !firstName.startsWith('👥')
+      ? `👥 群组: ${firstName}`
+      : firstName || '👥 Telegram 群组'
+    : firstName || 'Telegram User';
+
   const tx = db.transaction(() => {
-    db.prepare('DELETE FROM telegram_links WHERE chat_id = ? OR user_id = ?').run(
-      chatId,
-      row.user_id
-    );
+    // Only overwrite if this specific chat_id was already linked; keep other linked accounts/groups for the same user!
+    db.prepare('DELETE FROM telegram_links WHERE chat_id = ?').run(chatId);
     db.prepare(
       'INSERT INTO telegram_links (user_id, chat_id, username, first_name, linked_at) VALUES (?, ?, ?, ?, ?)'
-    ).run(row.user_id, chatId, username || '', firstName || 'Telegram User', now);
+    ).run(row.user_id, chatId, username || '', displayLabel, now);
     db.prepare('DELETE FROM telegram_pairing_codes WHERE code = ?').run(normalized);
   });
   tx();
   savePersistentBackupSnapshot();
 
+  const totalLinkedForUser = getTelegramLinksByUser(row.user_id).length;
+
   return {
     success: true,
     userId: row.user_id,
-    message:
-      'Your Telegram chat is now linked to your KnowledgeBot library! Send any question to search your notes, /note to save a note, or upload a document/photo.',
+    message: isGroupChat
+      ? `✅ 本群组 (${displayLabel}) 已成功绑定到你的 KnowledgeBot 账号！（当前共绑定 ${totalLinkedForUser} 个 Telegram 账号/群组）\n现在群成员可以直接在群里对 Bot 说话、发语音、设置提醒、管理项目待办或检索知识库。`
+      : `✅ 你的 Telegram 账号 (${displayLabel}${username ? ` @${username}` : ''}) 已成功绑定到 KnowledgeBot！（当前共绑定 ${totalLinkedForUser} 个 Telegram 账号/群组，支持多个账号与群组同时连接使用）`,
   };
 }
 
-export function getTelegramLinkByUser(userId: string): TelegramLinkRecord | null {
-  const row = db
+export function getTelegramLinksByUser(userId: string): TelegramLinkRecord[] {
+  const rows = db
     .prepare(
-      'SELECT user_id, chat_id, username, first_name, linked_at FROM telegram_links WHERE user_id = ?'
+      'SELECT user_id, chat_id, username, first_name, linked_at FROM telegram_links WHERE user_id = ? ORDER BY linked_at DESC'
     )
-    .get(userId) as
-    | { user_id: string; chat_id: string; username: string; first_name: string; linked_at: number }
-    | undefined;
-  return row
-    ? {
-        userId: row.user_id,
-        chatId: row.chat_id,
-        username: row.username,
-        firstName: row.first_name,
-        linkedAt: row.linked_at,
-      }
-    : null;
+    .all(userId) as Array<{
+    user_id: string;
+    chat_id: string;
+    username: string;
+    first_name: string;
+    linked_at: number;
+  }>;
+  return rows.map((row) => ({
+    userId: row.user_id,
+    chatId: row.chat_id,
+    username: row.username,
+    firstName: row.first_name,
+    linkedAt: row.linked_at,
+  }));
+}
+
+export function getTelegramLinkByUser(userId: string): TelegramLinkRecord | null {
+  const links = getTelegramLinksByUser(userId);
+  return links[0] || null;
 }
 
 export function getTelegramLinkByChat(chatId: string): TelegramLinkRecord | null {
@@ -1645,15 +1689,27 @@ export function getTelegramLinkByChat(chatId: string): TelegramLinkRecord | null
     : null;
 }
 
-export function unlinkTelegramByUser(userId: string): void {
+export function unlinkTelegramByUser(userId: string, chatId?: string): void {
   const now = Date.now();
   const tx = db.transaction(() => {
-    db.prepare('DELETE FROM telegram_links WHERE user_id = ?').run(userId);
-    db.prepare(
-      `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
-       VALUES (?, '["08:00","12:00"]', '22:00', '', ?, 0)
-       ON CONFLICT(user_id) DO UPDATE SET telegram_unlinked_at = excluded.telegram_unlinked_at`
-    ).run(userId, now);
+    if (chatId && chatId.trim()) {
+      db.prepare('DELETE FROM telegram_links WHERE user_id = ? AND chat_id = ?').run(
+        userId,
+        chatId.trim()
+      );
+    } else {
+      db.prepare('DELETE FROM telegram_links WHERE user_id = ?').run(userId);
+    }
+    const remaining = db
+      .prepare('SELECT COUNT(*) as cnt FROM telegram_links WHERE user_id = ?')
+      .get(userId) as { cnt: number };
+    if (remaining.cnt === 0) {
+      db.prepare(
+        `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
+         VALUES (?, '["08:00","12:00"]', '22:00', '', ?, 0)
+         ON CONFLICT(user_id) DO UPDATE SET telegram_unlinked_at = excluded.telegram_unlinked_at`
+      ).run(userId, now);
+    }
   });
   tx();
   savePersistentBackupSnapshot();
@@ -1661,7 +1717,7 @@ export function unlinkTelegramByUser(userId: string): void {
 
 export function syncTelegramLinkUsername(chatId: string, username: string): void {
   const clean = (username || '').trim().replace(/^@/, '');
-  if (!clean || !chatId) return;
+  if (!clean || !chatId || chatId.startsWith('-')) return;
   const info = db
     .prepare('UPDATE telegram_links SET username = ? WHERE chat_id = ? AND username != ?')
     .run(clean, chatId, clean);
@@ -1676,12 +1732,17 @@ export function unlinkTelegramByChat(chatId: string): boolean {
     .get(chatId) as { user_id: string } | undefined;
   const info = db.prepare('DELETE FROM telegram_links WHERE chat_id = ?').run(chatId);
   if (row?.user_id) {
-    const now = Date.now();
-    db.prepare(
-      `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
-       VALUES (?, '["08:00","12:00"]', '22:00', '', ?, 0)
-       ON CONFLICT(user_id) DO UPDATE SET telegram_unlinked_at = excluded.telegram_unlinked_at`
-    ).run(row.user_id, now);
+    const remaining = db
+      .prepare('SELECT COUNT(*) as cnt FROM telegram_links WHERE user_id = ?')
+      .get(row.user_id) as { cnt: number };
+    if (remaining.cnt === 0) {
+      const now = Date.now();
+      db.prepare(
+        `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
+         VALUES (?, '["08:00","12:00"]', '22:00', '', ?, 0)
+         ON CONFLICT(user_id) DO UPDATE SET telegram_unlinked_at = excluded.telegram_unlinked_at`
+      ).run(row.user_id, now);
+    }
   }
   if (info.changes > 0) {
     savePersistentBackupSnapshot();
