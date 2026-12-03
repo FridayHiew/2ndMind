@@ -50,6 +50,7 @@ import {
   findPendingProjectTaskByCode,
   findPendingReminderByIndexOrQuery,
   getActivePairingCode,
+  getAllTelegramLinks,
   getAttachmentForUser,
   getChatMessagesFromDb,
   getDatabaseEngineStatus,
@@ -100,6 +101,7 @@ import {
   getTelegramBotInfo,
   getTelegramToken,
   handleIncomingTelegramCallbackQuery,
+  handleIncomingTelegramChatMember,
   handleIncomingTelegramPayload,
   processTelegramFileUpload,
   processTelegramMessage,
@@ -1877,6 +1879,8 @@ async function startServer(): Promise<void> {
         await handleIncomingTelegramPayload(req.body.message, 'primary');
       } else if (req.body?.callback_query) {
         await handleIncomingTelegramCallbackQuery(req.body.callback_query, 'primary');
+      } else if (req.body?.my_chat_member) {
+        await handleIncomingTelegramChatMember(req.body.my_chat_member, 'primary');
       }
     } catch (err) {
       console.error('Telegram primary webhook handling error:', err);
@@ -1901,6 +1905,8 @@ async function startServer(): Promise<void> {
         await handleIncomingTelegramPayload(req.body.message, 'reminder');
       } else if (req.body?.callback_query) {
         await handleIncomingTelegramCallbackQuery(req.body.callback_query, 'reminder');
+      } else if (req.body?.my_chat_member) {
+        await handleIncomingTelegramChatMember(req.body.my_chat_member, 'reminder');
       }
     } catch (err) {
       console.error('Telegram reminder webhook handling error:', err);
@@ -1925,6 +1931,8 @@ async function startServer(): Promise<void> {
         await handleIncomingTelegramPayload(req.body.message, 'project');
       } else if (req.body?.callback_query) {
         await handleIncomingTelegramCallbackQuery(req.body.callback_query, 'project');
+      } else if (req.body?.my_chat_member) {
+        await handleIncomingTelegramChatMember(req.body.my_chat_member, 'project');
       }
     } catch (err) {
       console.error('Telegram project webhook handling error:', err);
@@ -1949,6 +1957,8 @@ async function startServer(): Promise<void> {
         await handleIncomingTelegramPayload(req.body.message, 'agent');
       } else if (req.body?.callback_query) {
         await handleIncomingTelegramCallbackQuery(req.body.callback_query, 'agent');
+      } else if (req.body?.my_chat_member) {
+        await handleIncomingTelegramChatMember(req.body.my_chat_member, 'agent');
       }
     } catch (err) {
       console.error('Telegram agent webhook handling error:', err);
@@ -2099,6 +2109,7 @@ async function startServer(): Promise<void> {
     console.log(`KnowledgeBot server listening on http://0.0.0.0:${PORT}`);
     const appUrl = (process.env.APP_URL || '').trim();
     const isAiStudioCloudPreview = appUrl.includes('.run.app');
+    const hasLinkedTelegramChats = getAllTelegramLinks().length > 0;
     const isLocalServerUrl =
       !isAiStudioCloudPreview &&
       (!appUrl ||
@@ -2108,12 +2119,10 @@ async function startServer(): Promise<void> {
         appUrl.startsWith('http://10.') ||
         process.env.TELEGRAM_USE_POLLING === 'true');
 
-    if (!isAiStudioCloudPreview) {
-      startReminderScheduler();
-    }
+    startReminderScheduler();
 
     if (
-      isLocalServerUrl &&
+      (isLocalServerUrl || hasLinkedTelegramChats) &&
       process.env.TELEGRAM_DISABLE_POLLING !== 'true' &&
       (getTelegramToken() ||
         getReminderTelegramToken() ||
@@ -2129,7 +2138,7 @@ async function startServer(): Promise<void> {
     } else {
       stopTelegramPolling();
       console.log(
-        '[Telegram] Auto-polling stopped in AI Studio preview so your Local Server has exclusive Bot connection.'
+        '[Telegram] Auto-polling stopped in AI Studio preview (no linked chats yet) so your Local Server has exclusive Bot connection.'
       );
     }
   });

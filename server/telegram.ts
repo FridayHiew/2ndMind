@@ -275,11 +275,33 @@ export interface IncomingTelegramPayload {
 function normalizeTelegramGroupText(rawText: string): string {
   if (!rawText) return '';
   let text = rawText.trim();
-  // 1. Strip @botname from leading slash command: `/cmd@bot_username args` -> `/cmd args`
-  text = text.replace(/^(\/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+(?=\s|$)/, '$1');
-  // 2. Strip leading `@bot_username` mention when user tags the bot in a group: `@my_bot 提醒我...` -> `提醒我...`
+  // 1. Strip leading `@bot_username` mention first (e.g. `@my_bot /link@my_bot KB-123456` or `@my_bot 提醒我...`)
   text = text.replace(/^@[a-zA-Z0-9_]{3,}\s*[:：，,]?\s*/, '');
+  // 2. Strip @botname from leading slash command: `/cmd@bot_username args` -> `/cmd args`
+  text = text.replace(/^(\/[a-zA-Z0-9_]+)@[a-zA-Z0-9_]+(?=\s|$)/, '$1');
+  // 3. Strip trailing `@xxx_bot` mention at the end of a group message (e.g. `提醒我12点吃饭 @my_reminder_bot`)
+  text = text.replace(/\s+@[a-zA-Z0-9_]+bot\b\s*$/i, '');
   return text.trim();
+}
+
+export interface IncomingTelegramChatMemberUpdated {
+  chat?: {
+    id?: number | string;
+    type?: string;
+    title?: string;
+  };
+  from?: {
+    username?: string;
+    first_name?: string;
+  };
+  old_chat_member?: {
+    status?: string;
+    user?: { id?: number; is_bot?: boolean; username?: string };
+  };
+  new_chat_member?: {
+    status?: string;
+    user?: { id?: number; is_bot?: boolean; username?: string };
+  };
 }
 
 export interface IncomingTelegramCallbackQuery {
@@ -450,21 +472,7 @@ export async function handleIncomingTelegramPayload(
     !message.photo &&
     (addedBots.length > 0 || message.group_chat_created || message.supergroup_chat_created)
   ) {
-    const existingLink = getTelegramLinkByChat(chatId);
-    const welcomeHtml = [
-      `👋 <b>你好！我已加入群组「${escapeHtml(groupTitle || '本群')}」</b>`,
-      '',
-      existingLink
-        ? `✅ <b>本群已绑定账号</b>，群成员可以直接在群里发送指令或语音消息！`
-        : `🔗 <b>第 1 步（绑定本群）：</b>请打开 KnowledgeBot 网页端 → <b>Telegram 机器人</b> → 点击「生成 6 位绑定配对码」，然后在群里发送：\n<code>/link KB-XXXXXX</code>`,
-      '',
-      `💡 <b>重要提示（让 Bot 在群里直接听懂普通说话 &amp; 语音）：</b>`,
-      `Telegram 默认开启了群组隐私模式 (Group Privacy)，导致未设为管理员的 Bot 在群里只能收到 <code>/</code> 开头的指令。只需以下任选一种即可让 Bot 响应所有消息：`,
-      `1️⃣ <b>最简单（推荐）：</b>在群设置里将本 Bot 设为 <b>群管理员 (Admin)</b>（开启后群里直接发文字或🎙️语音都能秒回！）`,
-      `2️⃣ 或者在说话前加上 <code>/</code> 或 <code>@Bot名字</code>（例如：<code>/remind 12月19号 chun Yew wedding</code> 或 <code>@Bot 提醒我明天开会</code>）`,
-      `3️⃣ 或者在 Telegram 打开 <code>@BotFather</code> → 发送 <code>/setprivacy</code> → 选择本 Bot → 选择 <code>Disable</code>`,
-    ].join('\n');
-    await sendTelegramHtmlMessage(chatId, welcomeHtml, undefined, token);
+    await sendDeduplicatedGroupWelcome(chatId, groupTitle, botType, token, false);
     return;
   }
 
@@ -550,6 +558,87 @@ export async function handleIncomingTelegramPayload(
     for (const extra of reply.extraMessages) {
       await sendTelegramHtmlMessage(chatId, extra.htmlText, undefined, token);
     }
+  }
+}
+
+const recentGroupWelcomeByChatBot = new Map<string, number>();
+
+async function sendDeduplicatedGroupWelcome(
+  chatId: string,
+  groupTitle: string,
+  botType: string,
+  token: string,
+  isAdminPromotion: boolean
+): Promise<void> {
+  const dedupeKey = `${chatId}:${botType}:${isAdminPromotion ? 'admin' : 'join'}`;
+  const now = Date.now();
+  const prev = recentGroupWelcomeByChatBot.get(dedupeKey) || 0;
+  if (now - prev < 10_000) {
+    return;
+  }
+  recentGroupWelcomeByChatBot.set(dedupeKey, now);
+
+  const existingLink = getTelegramLinkByChat(chatId);
+  if (isAdminPromotion) {
+    const adminHtml = [
+      `🎉 <b>本 Bot 已升级为群组「${escapeHtml(groupTitle || '本群')}」管理员 (Admin)！</b>`,
+      `✅ 现在无需加 <code>/</code> 或 <code>@Bot</code>，群成员可以直接在群里发送普通文字或 🎙️ 语音消息！`,
+      existingLink
+        ? `🔗 当前群组已绑定账号，随时开始对话或添加提醒吧！`
+        : `🔗 <b>下一步（绑定本群）：</b>请打开 KnowledgeBot 网页端 → <b>Telegram 机器人</b> → 点击「生成 6 位绑定配对码」，然后在群里发送：\n<code>/link KB-XXXXXX</code>`,
+    ].join('\n');
+    await sendTelegramHtmlMessage(chatId, adminHtml, undefined, token);
+    return;
+  }
+
+  const welcomeHtml = [
+    `👋 <b>你好！我已加入群组「${escapeHtml(groupTitle || '本群')}」</b>`,
+    '',
+    existingLink
+      ? `✅ <b>本群已绑定账号</b>，群成员可以直接在群里发送指令或语音消息！`
+      : `🔗 <b>第 1 步（绑定本群）：</b>请打开 KnowledgeBot 网页端 → <b>Telegram 机器人</b> → 点击「生成 6 位绑定配对码」，然后在群里发送：\n<code>/link KB-XXXXXX</code>`,
+    '',
+    `💡 <b>重要提示（让 Bot 在群里直接听懂普通说话 &amp; 语音）：</b>`,
+    `Telegram 默认开启了群组隐私模式 (Group Privacy)，导致未设为管理员的 Bot 在群里只能收到 <code>/</code> 开头的指令。只需以下任选一种即可让 Bot 响应所有消息：`,
+    `1️⃣ <b>最简单（推荐）：</b>在群设置里将本 Bot 设为 <b>群管理员 (Admin)</b>（开启后群里直接发文字或🎙️语音都能秒回！）`,
+    `2️⃣ 或者在说话前加上 <code>/</code> 或 <code>@Bot名字</code>（例如：<code>/remind 12月19号 chun Yew wedding</code> 或 <code>@Bot 提醒我明天开会</code>）`,
+    `3️⃣ 或者在 Telegram 打开 <code>@BotFather</code> → 发送 <code>/setprivacy</code> → 选择本 Bot → 选择 <code>Disable</code>`,
+  ].join('\n');
+  await sendTelegramHtmlMessage(chatId, welcomeHtml, undefined, token);
+}
+
+export async function handleIncomingTelegramChatMember(
+  update: IncomingTelegramChatMemberUpdated,
+  botType: 'primary' | 'reminder' | 'project' | 'agent' = 'primary'
+): Promise<void> {
+  const chatId = update?.chat?.id !== undefined ? String(update.chat.id) : '';
+  if (!chatId) return;
+  const chatType = typeof update?.chat?.type === 'string' ? update.chat.type : '';
+  const isGroupChat = chatType === 'group' || chatType === 'supergroup' || chatId.startsWith('-');
+  if (!isGroupChat) return;
+
+  const groupTitle = typeof update?.chat?.title === 'string' ? update.chat.title.trim() : '';
+  const oldStatus = update?.old_chat_member?.status || '';
+  const newStatus = update?.new_chat_member?.status || '';
+
+  const token =
+    botType === 'agent'
+      ? getActiveAgentDeliveryToken()
+      : botType === 'project'
+      ? getActiveProjectDeliveryToken()
+      : botType === 'reminder'
+      ? getActiveReminderDeliveryToken()
+      : getTelegramToken();
+
+  const justJoined =
+    (oldStatus === 'left' || oldStatus === 'kicked' || !oldStatus) &&
+    (newStatus === 'member' || newStatus === 'administrator');
+  const justPromotedToAdmin = oldStatus === 'member' && newStatus === 'administrator';
+
+  if (justJoined) {
+    await sendDeduplicatedGroupWelcome(chatId, groupTitle, botType, token, false);
+  } else if (justPromotedToAdmin) {
+    await sendDeduplicatedGroupWelcome(chatId, groupTitle, botType, token, true);
   }
 }
 
@@ -842,6 +931,7 @@ async function runPollingLoopForBot(
   botType: 'primary' | 'reminder' | 'project' | 'agent'
 ): Promise<void> {
   let lastController: AbortController | null = null;
+  let processingChain: Promise<void> = Promise.resolve();
   while (state.active) {
     const controller = new AbortController();
     lastController = controller;
@@ -855,7 +945,7 @@ async function runPollingLoopForBot(
     try {
       const params = new URLSearchParams({
         timeout: '25',
-        allowed_updates: JSON.stringify(['message', 'callback_query']),
+        allowed_updates: JSON.stringify(['message', 'callback_query', 'my_chat_member']),
       });
       if (state.offset > 0) {
         params.set('offset', String(state.offset));
@@ -877,6 +967,7 @@ async function runPollingLoopForBot(
           update_id: number;
           message?: IncomingTelegramPayload;
           callback_query?: IncomingTelegramCallbackQuery;
+          my_chat_member?: IncomingTelegramChatMemberUpdated;
         }>;
       };
 
@@ -885,9 +976,9 @@ async function runPollingLoopForBot(
           data.description || `Telegram polling error (${data.error_code || res.status})`;
         if (data.error_code === 409) {
           console.warn(
-            `Telegram polling (${botType}) 409 conflict detected; backing off 5s and auto-retrying...`
+            `Telegram polling (${botType}) 409 conflict detected; backing off 2s and auto-retrying...`
           );
-          await new Promise((r) => setTimeout(r, 5000));
+          await new Promise((r) => setTimeout(r, 2000));
           continue;
         }
         await new Promise((r) => setTimeout(r, 3000));
@@ -896,17 +987,28 @@ async function runPollingLoopForBot(
 
       state.lastError = null;
       const updates = data.result || [];
-      for (const update of updates) {
-        state.offset = Math.max(state.offset, update.update_id + 1);
-        try {
-          if (update.message) {
-            await handleIncomingTelegramPayload(update.message, botType);
-          } else if (update.callback_query) {
-            await handleIncomingTelegramCallbackQuery(update.callback_query, botType);
-          }
-        } catch (handleErr) {
-          console.error(`Error handling polled Telegram update (${botType}):`, handleErr);
+      if (updates.length > 0) {
+        for (const update of updates) {
+          state.offset = Math.max(state.offset, update.update_id + 1);
         }
+        // Enqueue update processing asynchronously so the next getUpdates(?offset=state.offset) request
+        // fires IMMEDIATELY (<5ms) and commits the offset on Telegram's server before Gemini finishes!
+        const batch = [...updates];
+        processingChain = processingChain.then(async () => {
+          for (const update of batch) {
+            try {
+              if (update.message) {
+                await handleIncomingTelegramPayload(update.message, botType);
+              } else if (update.callback_query) {
+                await handleIncomingTelegramCallbackQuery(update.callback_query, botType);
+              } else if (update.my_chat_member) {
+                await handleIncomingTelegramChatMember(update.my_chat_member, botType);
+              }
+            } catch (handleErr) {
+              console.error(`Error handling polled Telegram update (${botType}):`, handleErr);
+            }
+          }
+        });
       }
     } catch (err) {
       clearTimeout(watchdogTimer);
@@ -1123,7 +1225,7 @@ export async function registerTelegramWebhook(): Promise<{
     body: JSON.stringify({
       url: webhookUrl,
       secret_token: secretToken,
-      allowed_updates: ['message', 'callback_query'],
+      allowed_updates: ['message', 'callback_query', 'my_chat_member'],
     }),
   });
 
@@ -1144,7 +1246,7 @@ export async function registerTelegramWebhook(): Promise<{
       body: JSON.stringify({
         url,
         secret_token: secretToken,
-        allowed_updates: ['message', 'callback_query'],
+        allowed_updates: ['message', 'callback_query', 'my_chat_member'],
       }),
     });
     const hookData = (await hookRes.json().catch(() => ({}))) as {
@@ -2579,8 +2681,10 @@ export async function processTelegramFileUpload(params: {
     : getTelegramLinkByChat(params.chatId)?.userId;
 
   if (!resolvedUserId) {
-    const msg =
-      'This Telegram chat is not linked to a KnowledgeBot account yet.\n\nOpen KnowledgeBot → Telegram Bot, click "Generate Pairing Code", and send:\n/link KB-XXXXXX';
+    const isGroup = params.chatId.startsWith('-');
+    const msg = isGroup
+      ? '👥 本 Telegram 群组尚未绑定到 KnowledgeBot 账号。\n\n请打开网页端 → Telegram 机器人 → 点击「生成 6 位绑定配对码」，然后在群里发送：\n/link KB-XXXXXX\n\n💡 提示：在群里请将 Bot 设为群管理员 (Admin)，以便 Bot 接收群内的所有文件、语音与消息。'
+      : 'This Telegram chat is not linked to a KnowledgeBot account yet.\n\nOpen KnowledgeBot → Telegram Bot, click "Generate Pairing Code", and send:\n/link KB-XXXXXX';
     return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
   }
 
@@ -2763,8 +2867,10 @@ export async function processTelegramVoiceMessage(params: {
     : getTelegramLinkByChat(params.chatId)?.userId;
 
   if (!resolvedUserId) {
-    const msg =
-      'This Telegram chat is not linked to a KnowledgeBot account yet.\n\nOpen KnowledgeBot → Telegram Bot, click "Generate Pairing Code", and send:\n/link KB-XXXXXX';
+    const isGroup = params.chatId.startsWith('-');
+    const msg = isGroup
+      ? '👥 本 Telegram 群组尚未绑定到 KnowledgeBot 账号。\n\n请打开网页端 → Telegram 机器人 → 点击「生成 6 位绑定配对码」，然后在群里发送：\n/link KB-XXXXXX\n\n💡 提示：在群里请将 Bot 设为群管理员 (Admin)，以便 Bot 接收群内的所有语音与消息。'
+      : 'This Telegram chat is not linked to a KnowledgeBot account yet.\n\nOpen KnowledgeBot → Telegram Bot, click "Generate Pairing Code", and send:\n/link KB-XXXXXX';
     return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
   }
 

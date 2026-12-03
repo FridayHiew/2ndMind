@@ -112,12 +112,18 @@ export function TelegramWorkspace({
   useEffect(() => {
     if (!status?.activeCode) return;
     const prevCount = status.linkedAccounts?.length ?? (status.linkedAccount ? 1 : 0);
+    const prevLatestLinkedAt = status.linkedAccount?.linkedAt ?? 0;
     const interval = window.setInterval(() => {
       void fetchTelegramStatus()
         .then((next) => {
           const nextCount = next.linkedAccounts?.length ?? (next.linkedAccount ? 1 : 0);
+          const nextLatestLinkedAt = next.linkedAccount?.linkedAt ?? 0;
           setStatus(next);
-          if (!next.activeCode && nextCount >= prevCount && next.linkedAccount) {
+          if (
+            !next.activeCode &&
+            next.linkedAccount &&
+            (nextCount > prevCount || nextLatestLinkedAt > prevLatestLinkedAt)
+          ) {
             onNotify(`✅ 已成功绑定 Telegram 账号/群组：${next.linkedAccount.firstName}！`);
           }
         })
@@ -725,6 +731,25 @@ export function TelegramWorkspace({
                         : '切换为 Webhook 模式 (公网 HTTPS)'}
                     </span>
                   </button>
+                </div>
+              )}
+
+              {[
+                status?.bot.lastPollError,
+                status?.bot.reminderBot?.lastPollError,
+                status?.bot.projectBot?.lastPollError,
+                status?.bot.agentBot?.lastPollError,
+              ].some((e) => e && /conflict|409|other getUpdates/i.test(e)) && (
+                <div className="p-3.5 bg-[#FFFBEB] border border-[#F59E0B]/40 rounded-lg text-xs text-[#92400E] space-y-1.5 leading-relaxed">
+                  <div className="font-semibold text-[#78350F]">
+                    ⚠️ 检测到另一台服务器（如你的本地电脑终端 / 旧服务器实例）正在同时使用同一个 Bot Token 轮询！
+                  </div>
+                  <p>
+                    当两台服务器同时用同一个 Bot Token 轮询时，新绑定的群组只存在于当前服务器数据库中，而<strong>另一台旧服务器尚未绑定该群组</strong>，因此同一条消息会被旧服务器回复「<code className="font-mono">This Telegram chat is not linked...</code>」，同时又被当前服务器回复「<code className="font-mono">✅ 已添加提醒</code>」。
+                  </p>
+                  <p className="font-medium text-[#78350F]">
+                    👉 解决方法：如果当前在本地电脑运行，请点击上方「暂停全部 Bot 实时长轮询」并在本地网页重新绑定一次群组；如果只用当前网页，请关闭你本地电脑/旧服务器上运行的旧终端进程。
+                  </p>
                 </div>
               )}
             </section>

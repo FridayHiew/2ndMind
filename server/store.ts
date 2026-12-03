@@ -2968,19 +2968,16 @@ export function reconcileRemindersAndConfigWithCloud(
         ).run(userId, JSON.stringify(nextToday), nextTomorrow, telegramUnlinkedAt, cloudScheduleUpdatedAt);
       }
 
-      // Restore Telegram Link if SQLite has no link (e.g. after sandbox restart) and it wasn't explicitly unlinked after linking
-      const existingLink = getTelegramLinkByUser(userId);
+      // Restore Telegram Link if SQLite does not have this specific chat_id yet and it wasn't explicitly unlinked after linking
       const cleanChatId = (cfg.telegramChatId || '').trim();
+      const existingChatLink = cleanChatId ? getTelegramLinkByChat(cleanChatId) : null;
       const cloudLinkedAt =
         typeof cfg.telegramLinkedAtMs === 'number' && cfg.telegramLinkedAtMs > 0
           ? Math.floor(cfg.telegramLinkedAtMs)
           : 0;
 
-      if (!existingLink && cleanChatId && cloudLinkedAt > telegramUnlinkedAt) {
-        db.prepare('DELETE FROM telegram_links WHERE chat_id = ? OR user_id = ?').run(
-          cleanChatId,
-          userId
-        );
+      if (!existingChatLink && cleanChatId && cloudLinkedAt > telegramUnlinkedAt) {
+        db.prepare('DELETE FROM telegram_links WHERE chat_id = ?').run(cleanChatId);
         db.prepare(
           'INSERT INTO telegram_links (user_id, chat_id, username, first_name, linked_at) VALUES (?, ?, ?, ?, ?)'
         ).run(
