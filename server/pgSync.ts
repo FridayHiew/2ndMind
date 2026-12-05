@@ -58,6 +58,9 @@ export interface PostgresSnapshotPayload {
     today_digest_times_json: string;
     tomorrow_digest_time: string;
     callmebot_user: string;
+    reminder_digest_enabled?: number;
+    project_digest_enabled?: number;
+    project_digest_times_json?: string;
     telegram_unlinked_at: number;
     updated_at: number;
   }>;
@@ -222,6 +225,9 @@ CREATE TABLE IF NOT EXISTS reminder_settings (
   today_digest_times_json TEXT NOT NULL DEFAULT '["08:00","12:00"]',
   tomorrow_digest_time TEXT NOT NULL DEFAULT '22:00',
   callmebot_user TEXT NOT NULL DEFAULT '',
+  reminder_digest_enabled INTEGER NOT NULL DEFAULT 1,
+  project_digest_enabled INTEGER NOT NULL DEFAULT 1,
+  project_digest_times_json TEXT NOT NULL DEFAULT '["09:00"]',
   telegram_unlinked_at BIGINT NOT NULL DEFAULT 0,
   updated_at BIGINT NOT NULL
 );
@@ -333,6 +339,13 @@ export async function initPostgresAndHydrate(
           END $$;
         `)
         .catch(() => undefined);
+      await client
+        .query(`
+          ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS reminder_digest_enabled INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS project_digest_enabled INTEGER NOT NULL DEFAULT 1;
+          ALTER TABLE reminder_settings ADD COLUMN IF NOT EXISTS project_digest_times_json TEXT NOT NULL DEFAULT '["09:00"]';
+        `)
+        .catch(() => undefined);
       pgConnected = true;
       console.log('Connected to PostgreSQL and verified schema tables.');
 
@@ -354,7 +367,7 @@ export async function initPostgresAndHydrate(
         client.query('SELECT chat_id, user_id, title, scope_collection, strict_grounding, message_count, last_message_preview, created_at, updated_at FROM chat_threads'),
         client.query('SELECT message_id, chat_id, user_id, role, content, citations_json, created_at FROM chat_messages'),
         client.query('SELECT user_id, chat_id, username, first_name, linked_at FROM telegram_links'),
-        client.query('SELECT user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at FROM reminder_settings'),
+        client.query('SELECT user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, telegram_unlinked_at, updated_at FROM reminder_settings'),
         client.query('SELECT reminder_id, user_id, title, due_date, due_time, status, source, pre_notified, snooze_until, last_alerted_at, auto_retry_count, awaiting_response, recurrence, linked_note_id, linked_note_title, phone_call, created_at, completed_at FROM reminders'),
         client.query('SELECT project_id, user_id, project_number, name, created_at, updated_at FROM work_projects'),
         client.query('SELECT task_id, user_id, project_id, title, due_date, due_time, status, source, pre_notified, snooze_until, last_alerted_at, auto_retry_count, awaiting_response, created_at, completed_at FROM project_tasks'),
@@ -459,20 +472,26 @@ export async function initPostgresAndHydrate(
         for (const s of settingsRes.rows) {
           sqliteDb
             .prepare(
-              `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)
+              `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, telegram_unlinked_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(user_id) DO UPDATE SET
                  today_digest_times_json = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.today_digest_times_json ELSE reminder_settings.today_digest_times_json END,
                  tomorrow_digest_time = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.tomorrow_digest_time ELSE reminder_settings.tomorrow_digest_time END,
                  callmebot_user = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.callmebot_user ELSE reminder_settings.callmebot_user END,
+                 reminder_digest_enabled = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.reminder_digest_enabled ELSE reminder_settings.reminder_digest_enabled END,
+                 project_digest_enabled = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.project_digest_enabled ELSE reminder_settings.project_digest_enabled END,
+                 project_digest_times_json = CASE WHEN excluded.updated_at >= reminder_settings.updated_at THEN excluded.project_digest_times_json ELSE reminder_settings.project_digest_times_json END,
                  telegram_unlinked_at = MAX(reminder_settings.telegram_unlinked_at, excluded.telegram_unlinked_at),
                  updated_at = MAX(reminder_settings.updated_at, excluded.updated_at)`
             )
             .run(
               String(s.user_id),
               String(s.today_digest_times_json || '["08:00","12:00"]'),
-              String(s.tomorrow_digest_time || '22:00'),
+              String(s.tomorrow_digest_time ?? '22:00'),
               String(s.callmebot_user || ''),
+              s.reminder_digest_enabled !== undefined ? Number(s.reminder_digest_enabled ? 1 : 0) : 1,
+              s.project_digest_enabled !== undefined ? Number(s.project_digest_enabled ? 1 : 0) : 1,
+              String(s.project_digest_times_json || '["09:00"]'),
               Number(s.telegram_unlinked_at || 0),
               Number(s.updated_at || Date.now())
             );
@@ -751,12 +770,15 @@ async function flushSnapshotToPostgres(snapshot: PostgresSnapshotPayload): Promi
     if (Array.isArray(snapshot.reminderSettings)) {
       for (const s of snapshot.reminderSettings) {
         await client.query(
-          `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6)
+          `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, telegram_unlinked_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            ON CONFLICT (user_id) DO UPDATE SET
              today_digest_times_json = EXCLUDED.today_digest_times_json,
              tomorrow_digest_time = EXCLUDED.tomorrow_digest_time,
              callmebot_user = EXCLUDED.callmebot_user,
+             reminder_digest_enabled = EXCLUDED.reminder_digest_enabled,
+             project_digest_enabled = EXCLUDED.project_digest_enabled,
+             project_digest_times_json = EXCLUDED.project_digest_times_json,
              telegram_unlinked_at = EXCLUDED.telegram_unlinked_at,
              updated_at = EXCLUDED.updated_at`,
           [
@@ -764,6 +786,9 @@ async function flushSnapshotToPostgres(snapshot: PostgresSnapshotPayload): Promi
             s.today_digest_times_json,
             s.tomorrow_digest_time,
             s.callmebot_user,
+            s.reminder_digest_enabled ?? 1,
+            s.project_digest_enabled ?? 1,
+            s.project_digest_times_json || '["09:00"]',
             s.telegram_unlinked_at,
             s.updated_at,
           ]

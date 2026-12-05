@@ -75,8 +75,23 @@ export async function fetchAuthStatusApi(): Promise<{
   defaultEmail: string;
   database: DatabaseEngineInfo;
 }> {
-  const res = await fetch('/api/auth/status');
-  return parseJsonOrThrow(res);
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch('/api/auth/status');
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        continue;
+      }
+      return await parseJsonOrThrow(res);
+    } catch (err) {
+      lastError = err;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Server is temporarily unavailable.');
 }
 
 export async function claimInitialAdminApi(params: {
@@ -457,8 +472,11 @@ export async function reconcileRemindersCloudSyncApi(params: {
 }
 
 export async function updateReminderSettingsApi(params: {
+  reminderDigestEnabled?: boolean;
   todayDigestTimes?: string[];
   tomorrowDigestTime?: string;
+  projectDigestEnabled?: boolean;
+  projectDigestTimes?: string[];
   callmebotUser?: string;
 }): Promise<{
   settings: ReminderSettingsInfo;
@@ -705,7 +723,6 @@ export async function createProjectTaskApi(params: {
   dueTime?: string | null;
 }): Promise<{
   created: ProjectTaskItem[];
-  createdProjects: WorkProject[];
   projects: WorkProject[];
   tasks: ProjectTaskItem[];
   malaysiaTime: MalaysiaDateTimeInfo;

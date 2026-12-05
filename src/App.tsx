@@ -88,27 +88,56 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
+  const clearSessionState = useCallback(() => {
+    setProfile(null);
+    setNotes([]);
+    setChats([]);
+    setChatMessages([]);
+    setSelectedNoteId(null);
+    setActiveChatId(null);
+    setPendingRemindersCount(0);
+    setPendingProjectTasksCount(0);
+    setSelectedCollection('all');
+    setActiveView('notes');
+    setAskError(null);
+    setPrefilledQuestion(null);
+    setIndexStats({ noteCount: 0, chunkCount: 0, lastIndexedAt: null });
+  }, []);
+
   useEffect(() => {
     setOnSessionExpiredHandler(() => {
-      setProfile(null);
+      clearSessionState();
     });
     return () => setOnSessionExpiredHandler(null);
-  }, []);
+  }, [clearSessionState]);
 
   // Load initial authentication status & database engine mode from backend
   useEffect(() => {
-    void fetchAuthStatusApi()
-      .then((status) => {
+    let cancelled = false;
+    let retryTimer: number | null = null;
+
+    const loadAuthStatus = async () => {
+      try {
+        const status = await fetchAuthStatusApi();
+        if (cancelled) return;
         setSetupRequired(status.setupRequired);
         setDefaultEmail(status.defaultEmail || 'kenhiew03@gmail.com');
         setDatabaseInfo(status.database);
-      })
-      .catch((err) => {
-        console.error('Failed to check auth status:', err);
-      })
-      .finally(() => {
         setAuthReady(true);
-      });
+      } catch {
+        if (cancelled) return;
+        setAuthReady(true);
+        retryTimer = window.setTimeout(() => {
+          if (!cancelled) void loadAuthStatus();
+        }, 2500);
+      }
+    };
+
+    void loadAuthStatus();
+    return () => {
+      cancelled = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+    };
   }, []);
 
   // Refresh notes, collections, reminders, and Telegram updates from PostgreSQL / Local DB
@@ -298,12 +327,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     setSessionAuthToken(null);
-    setProfile(null);
-    setNotes([]);
-    setChats([]);
-    setChatMessages([]);
-    setSelectedNoteId(null);
-    setActiveChatId(null);
+    clearSessionState();
   };
 
   const handleAddCollection = async (name: string) => {
@@ -398,6 +422,7 @@ export default function App() {
       setIndexStats(res.stats);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not save note.');
+      throw err;
     }
   };
 

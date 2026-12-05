@@ -151,6 +151,48 @@ function applySettingsToProcessEnv(s: StoredSystemSettings): void {
       delete process.env.GEMINI_API_KEY;
     }
   }
+  if (s.deepseekBaseUrl !== undefined) {
+    process.env.DEEPSEEK_BASE_URL = s.deepseekBaseUrl.trim();
+  }
+  if (s.deepseekModel !== undefined) {
+    process.env.DEEPSEEK_MODEL = s.deepseekModel.trim();
+  }
+  if (s.deepseekApiKey !== undefined) {
+    const cleanKey = s.deepseekApiKey.trim();
+    if (cleanKey) {
+      process.env.DEEPSEEK_API_KEY = cleanKey;
+    } else {
+      delete process.env.DEEPSEEK_API_KEY;
+    }
+  }
+  if (s.localLlmBaseUrl !== undefined) {
+    process.env.LOCAL_LLM_BASE_URL = s.localLlmBaseUrl.trim();
+  }
+  if (s.localLlmModel !== undefined) {
+    process.env.LOCAL_LLM_MODEL = s.localLlmModel.trim();
+  }
+  if (s.localLlmApiKey !== undefined) {
+    const cleanKey = s.localLlmApiKey.trim();
+    if (cleanKey) {
+      process.env.LOCAL_LLM_API_KEY = cleanKey;
+    } else {
+      delete process.env.LOCAL_LLM_API_KEY;
+    }
+  }
+  if (s.openaiBaseUrl !== undefined) {
+    process.env.OPENAI_BASE_URL = s.openaiBaseUrl.trim();
+  }
+  if (s.openaiModel !== undefined) {
+    process.env.OPENAI_MODEL = s.openaiModel.trim();
+  }
+  if (s.openaiApiKey !== undefined) {
+    const cleanKey = s.openaiApiKey.trim();
+    if (cleanKey) {
+      process.env.OPENAI_API_KEY = cleanKey;
+    } else {
+      delete process.env.OPENAI_API_KEY;
+    }
+  }
   if (s.telegramBotToken !== undefined) {
     process.env.TELEGRAM_BOT_TOKEN = s.telegramBotToken.trim();
   }

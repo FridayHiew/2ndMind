@@ -310,8 +310,8 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
       setDigestPreviewMessages(Array.isArray(res.messages) ? res.messages : []);
       onNotify(
         res.sentToTelegram
-          ? `已按“1个Project 1条Message”推送 ${res.projectCount} 个项目的早 08:00 汇总到 Telegram！`
-          : `已生成 ${res.projectCount} 个项目的早 08:00 汇总预览（未绑定 Telegram 或 Bot 未开启）。`
+          ? `已按“1个Project 1条Message”推送 ${res.projectCount} 个项目的项目待办汇总到 Telegram！`
+          : `已生成 ${res.projectCount} 个项目的项目待办汇总预览（未绑定 Telegram 或 Bot 未开启）。`
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : '测试推送失败。');
@@ -395,9 +395,7 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
               </span>
             </div>
             <p className="text-sm text-[#5E5B56] max-w-3xl leading-relaxed">
-              以 <strong>Project (编号 #1, #2…)</strong> 管理工作待办：支持<strong>无截止日期的纯清单</strong>与<strong>带具体时间的闹钟待办</strong>。每天早上{' '}
-              <span className="font-mono font-semibold text-[#1A1918]">08:00 (UTC+8)</span>{' '}
-              自动按「一个 Project 一条 Message」推送今日全部待办；有具体时间的任务到点自动响闹钟并支持 5 分钟 x 3 次追呼。
+              以 <strong>Project (编号 #1, #2…)</strong> 管理工作待办：支持<strong>无截止日期的纯清单</strong>与<strong>带具体时间的闹钟待办</strong>。可在「系统设置 → 各 Bot 每日定时播报」中单独设定 Bot #3 播报时间与开关，按「一个 Project 一条 Message」推送；有具体时间的任务到点自动响闹钟并支持 5 分钟 x 3 次追呼。
             </p>
           </div>
 
@@ -410,7 +408,7 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
             >
               <Send className="w-3.5 h-3.5" />
               <span>
-                {pushingDigest ? '正在推送早报…' : '测试推送 08:00 全部项目早报 (/0)'}
+                {pushingDigest ? '正在推送汇总…' : '测试推送全部项目汇总 (/0)'}
               </span>
             </button>
 
@@ -477,7 +475,7 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
               <div className="flex items-center gap-2">
                 <Send className="w-4 h-4 text-[#1B4332]" />
                 <h3 className="text-sm font-semibold text-[#1A1918]">
-                  早 08:00 或是输入 <code className="font-mono text-[#1B4332]">/0</code> 时的 Telegram 独立消息预览（共 {digestPreviewMessages.length} 条独立 Message）
+                  Bot #3 定时播报或输入 <code className="font-mono text-[#1B4332]">/0</code> 时的 Telegram 独立消息预览（共 {digestPreviewMessages.length} 条独立 Message）
                 </h3>
               </div>
               <button
@@ -1176,7 +1174,7 @@ export function ProjectsWorkspace({ onNotify, onCountChange }: ProjectsWorkspace
                   /1 (查项目#1) · /2 (查项目#2) · /0 (全部项目，1个项目1条Message)
                 </code>
                 <p className="text-[11px] text-[#5E5B56]">
-                  每天早上 <strong>08:00</strong> 也会自动按 <code className="font-mono">/0</code> 格式推送所有未完成项目待办。
+                  可在系统设置里自定义 <strong>Bot #3 每日播报时间与开关</strong>，自动按 <code className="font-mono">/0</code> 格式推送所有未完成项目待办。
                 </p>
               </div>
 

@@ -70,6 +70,7 @@ export function TelegramWorkspace({
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const sandboxFileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasInitializedRoleRef = useRef(false);
   const [sandboxMessages, setSandboxMessages] = useState<SandboxMessage[]>([
     {
       id: 'welcome',
@@ -80,7 +81,7 @@ export function TelegramWorkspace({
         '1个系统，支持 4 个专属 Telegram Bot（均支持文字 + 🎙️语音消息）：',
         '• 📚 Bot #1 (Knowledge Base Bot): 负责知识库问答、语音/文字记笔记 ("记笔记...")、上传 <15MB 文件/图片、/collections 与 /tags',
         '• ⏰ Bot #2 (Smart Reminder Bot): 专属负责个人日程提醒、Snooze (+5分)、以及 5分钟未回应自动追呼（重复3次后停止）',
-        '• 🗂️ Bot #3 (Work Project To-Do Bot): 专属负责以 Project 为管理的工作待办清单（如 "b2c 查看 themepark 问题"）、/1 单项目查询、/0 全部项目及早 08:00 汇总',
+        '• 🗂️ Bot #3 (Work Project To-Do Bot): 专属负责以 Project 为管理的工作待办清单（如 "b2c 查看 themepark 问题"）、/1 单项目查询、/0 全部项目及独立定时播报',
         '• 🧠 Bot #4 (Free-Chat AI Agent Bot): 全能自由对话参谋（拥有多轮对话记忆，按需去 DB 读取笔记/待办/提醒与你探讨，每次存入 DB 前先征得你同意！）',
       ].join('\n'),
       timestamp: nowTimeLabel(),
@@ -94,8 +95,11 @@ export function TelegramWorkspace({
       await onSyncFromTelegram();
       const data = await fetchTelegramStatus();
       setStatus(data);
-      if (data.bot.dualBotMode && sandboxRole === 'unified') {
-        setSandboxRole('reminder');
+      if (!hasInitializedRoleRef.current) {
+        hasInitializedRoleRef.current = true;
+        if (data.bot.dualBotMode && sandboxRole === 'unified') {
+          setSandboxRole('reminder');
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load Telegram status.');
@@ -591,7 +595,7 @@ export function TelegramWorkspace({
                       </span>
                     </div>
                     <p className="text-[11px] text-[#5E5B56] leading-relaxed">
-                      职责：工作 Project 待办 (<code className="font-mono">b2c 查看...</code>)、<code className="font-mono">/1</code> 单项目查询、<code className="font-mono">/0</code> 分条推送及早 08:00 汇总。
+                      职责：工作 Project 待办 (<code className="font-mono">b2c 查看...</code>)、<code className="font-mono">/1</code> 单项目查询、<code className="font-mono">/0</code> 分条推送及独立定时播报。
                     </p>
                   </div>
                   {status?.bot.projectBot?.configured && status.bot.projectBot.username ? (

@@ -149,6 +149,9 @@ db.exec(`
     today_digest_times_json TEXT NOT NULL DEFAULT '["08:00","12:00"]',
     tomorrow_digest_time TEXT NOT NULL DEFAULT '22:00',
     callmebot_user TEXT NOT NULL DEFAULT '',
+    reminder_digest_enabled INTEGER NOT NULL DEFAULT 1,
+    project_digest_enabled INTEGER NOT NULL DEFAULT 1,
+    project_digest_times_json TEXT NOT NULL DEFAULT '["09:00"]',
     telegram_unlinked_at INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
   );
@@ -273,6 +276,9 @@ ensureColumn('reminders', 'linked_note_id', 'TEXT');
 ensureColumn('reminders', 'linked_note_title', 'TEXT');
 ensureColumn('reminders', 'phone_call', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('reminder_settings', 'callmebot_user', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('reminder_settings', 'reminder_digest_enabled', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('reminder_settings', 'project_digest_enabled', 'INTEGER NOT NULL DEFAULT 1');
+ensureColumn('reminder_settings', 'project_digest_times_json', `TEXT NOT NULL DEFAULT '["09:00"]'`);
 ensureColumn('reminder_settings', 'telegram_unlinked_at', 'INTEGER NOT NULL DEFAULT 0');
 
 // Migrate pre-existing telegram_links table if user_id was the PRIMARY KEY (so 1 user can link multiple Telegram accounts & groups)
@@ -346,7 +352,7 @@ export function savePersistentBackupSnapshot(): void {
       .all() as PersistentBackupState['telegramLinks'];
     const reminderSettings = db
       .prepare(
-        'SELECT user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at FROM reminder_settings'
+        'SELECT user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, telegram_unlinked_at, updated_at FROM reminder_settings'
       )
       .all() as PersistentBackupState['reminderSettings'];
     const reminders = db
@@ -438,19 +444,25 @@ function restoreStateFromPersistentBackup(): void {
             .get(s.user_id) as { updated_at: number; telegram_unlinked_at: number } | undefined;
           if (!existing || (s.updated_at || 0) > (existing.updated_at || 0)) {
             db.prepare(
-              `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?)
+              `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, telegram_unlinked_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(user_id) DO UPDATE SET
                  today_digest_times_json = excluded.today_digest_times_json,
                  tomorrow_digest_time = excluded.tomorrow_digest_time,
                  callmebot_user = excluded.callmebot_user,
+                 reminder_digest_enabled = excluded.reminder_digest_enabled,
+                 project_digest_enabled = excluded.project_digest_enabled,
+                 project_digest_times_json = excluded.project_digest_times_json,
                  telegram_unlinked_at = MAX(reminder_settings.telegram_unlinked_at, excluded.telegram_unlinked_at),
                  updated_at = excluded.updated_at`
             ).run(
               s.user_id,
               s.today_digest_times_json || '["08:00","12:00"]',
-              s.tomorrow_digest_time || '22:00',
+              s.tomorrow_digest_time ?? '22:00',
               s.callmebot_user || '',
+              s.reminder_digest_enabled !== undefined ? (s.reminder_digest_enabled ? 1 : 0) : 1,
+              s.project_digest_enabled !== undefined ? (s.project_digest_enabled ? 1 : 0) : 1,
+              s.project_digest_times_json || '["09:00"]',
               s.telegram_unlinked_at || 0,
               s.updated_at || Date.now()
             );
@@ -1850,8 +1862,11 @@ export interface ReminderRecord {
 
 export interface ReminderSettingsRecord {
   userId: string;
-  todayDigestTimes: string[]; // e.g. ["08:00", "12:00"]
-  tomorrowDigestTime: string; // e.g. "22:00"
+  reminderDigestEnabled: boolean; // Bot #2 daily scheduled broadcast switch
+  todayDigestTimes: string[]; // Bot #2 e.g. ["08:00", "12:00"]
+  tomorrowDigestTime: string; // Bot #2 e.g. "22:00" or "" to disable
+  projectDigestEnabled: boolean; // Bot #3 daily scheduled broadcast switch
+  projectDigestTimes: string[]; // Bot #3 e.g. ["09:00"]
   callmebotUser: string; // e.g. "@username" or "+60123456789" (falls back to linked Telegram @username if empty)
   updatedAt: number;
 }
@@ -1911,7 +1926,7 @@ function mapReminderRow(row: RawReminderRow): ReminderRecord {
 export function getUserReminderSettings(userId: string): ReminderSettingsRecord {
   const row = db
     .prepare(
-      'SELECT user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, updated_at FROM reminder_settings WHERE user_id = ?'
+      'SELECT user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, updated_at FROM reminder_settings WHERE user_id = ?'
     )
     .get(userId) as
     | {
@@ -1919,6 +1934,9 @@ export function getUserReminderSettings(userId: string): ReminderSettingsRecord 
         today_digest_times_json: string;
         tomorrow_digest_time: string;
         callmebot_user: string;
+        reminder_digest_enabled?: number;
+        project_digest_enabled?: number;
+        project_digest_times_json?: string;
         updated_at: number;
       }
     | undefined;
@@ -1926,8 +1944,11 @@ export function getUserReminderSettings(userId: string): ReminderSettingsRecord 
   if (!row) {
     return {
       userId,
+      reminderDigestEnabled: true,
       todayDigestTimes: ['08:00', '12:00'],
       tomorrowDigestTime: '22:00',
+      projectDigestEnabled: true,
+      projectDigestTimes: ['09:00'],
       callmebotUser: '',
       updatedAt: 0,
     };
@@ -1940,22 +1961,42 @@ export function getUserReminderSettings(userId: string): ReminderSettingsRecord 
       const valid = parsed
         .filter((t): t is string => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t.trim()))
         .map((t) => t.trim());
-      if (valid.length > 0) {
-        todayDigestTimes = Array.from(new Set(valid)).sort();
-      }
+      todayDigestTimes = Array.from(new Set(valid)).sort();
     }
   } catch {
     todayDigestTimes = ['08:00', '12:00'];
   }
 
-  const tomorrowDigestTime = /^\d{2}:\d{2}$/.test((row.tomorrow_digest_time || '').trim())
-    ? row.tomorrow_digest_time.trim()
-    : '22:00';
+  const rawTomorrow = (row.tomorrow_digest_time ?? '22:00').trim();
+  const tomorrowDigestTime =
+    rawTomorrow === ''
+      ? ''
+      : /^\d{2}:\d{2}$/.test(rawTomorrow)
+      ? rawTomorrow
+      : '22:00';
+
+  let projectDigestTimes: string[] = ['09:00'];
+  try {
+    if (row.project_digest_times_json) {
+      const parsedProj = JSON.parse(row.project_digest_times_json) as unknown;
+      if (Array.isArray(parsedProj)) {
+        const validProj = parsedProj
+          .filter((t): t is string => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t.trim()))
+          .map((t) => t.trim());
+        projectDigestTimes = Array.from(new Set(validProj)).sort();
+      }
+    }
+  } catch {
+    projectDigestTimes = ['09:00'];
+  }
 
   return {
     userId,
+    reminderDigestEnabled: row.reminder_digest_enabled !== 0,
     todayDigestTimes,
     tomorrowDigestTime,
+    projectDigestEnabled: row.project_digest_enabled !== 0,
+    projectDigestTimes,
     callmebotUser: (row.callmebot_user || '').trim(),
     updatedAt: row.updated_at,
   };
@@ -1964,29 +2005,49 @@ export function getUserReminderSettings(userId: string): ReminderSettingsRecord 
 export function updateUserReminderSettings(
   userId: string,
   params: {
+    reminderDigestEnabled?: boolean;
     todayDigestTimes?: string[];
     tomorrowDigestTime?: string;
+    projectDigestEnabled?: boolean;
+    projectDigestTimes?: string[];
     callmebotUser?: string;
   }
 ): ReminderSettingsRecord {
   const current = getUserReminderSettings(userId);
-  let nextToday = current.todayDigestTimes;
+  let nextReminderEnabled = current.reminderDigestEnabled;
+  if (typeof params.reminderDigestEnabled === 'boolean') {
+    nextReminderEnabled = params.reminderDigestEnabled;
+  }
 
+  let nextToday = current.todayDigestTimes;
   if (Array.isArray(params.todayDigestTimes)) {
     const valid = params.todayDigestTimes
       .filter((t): t is string => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t.trim()))
       .map((t) => t.trim());
-    if (valid.length > 0) {
-      nextToday = Array.from(new Set(valid)).sort().slice(0, 6);
-    }
+    nextToday = Array.from(new Set(valid)).sort().slice(0, 6);
   }
 
   let nextTomorrow = current.tomorrowDigestTime;
-  if (
-    typeof params.tomorrowDigestTime === 'string' &&
-    /^\d{2}:\d{2}$/.test(params.tomorrowDigestTime.trim())
-  ) {
-    nextTomorrow = params.tomorrowDigestTime.trim();
+  if (typeof params.tomorrowDigestTime === 'string') {
+    const trimmed = params.tomorrowDigestTime.trim();
+    if (trimmed === '') {
+      nextTomorrow = '';
+    } else if (/^\d{2}:\d{2}$/.test(trimmed)) {
+      nextTomorrow = trimmed;
+    }
+  }
+
+  let nextProjectEnabled = current.projectDigestEnabled;
+  if (typeof params.projectDigestEnabled === 'boolean') {
+    nextProjectEnabled = params.projectDigestEnabled;
+  }
+
+  let nextProjectTimes = current.projectDigestTimes;
+  if (Array.isArray(params.projectDigestTimes)) {
+    const validProj = params.projectDigestTimes
+      .filter((t): t is string => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t.trim()))
+      .map((t) => t.trim());
+    nextProjectTimes = Array.from(new Set(validProj)).sort().slice(0, 6);
   }
 
   let nextCallmebotUser = current.callmebotUser;
@@ -1996,20 +2057,35 @@ export function updateUserReminderSettings(
 
   const now = Date.now();
   db.prepare(
-    `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, updated_at)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET
        today_digest_times_json = excluded.today_digest_times_json,
        tomorrow_digest_time = excluded.tomorrow_digest_time,
        callmebot_user = excluded.callmebot_user,
+       reminder_digest_enabled = excluded.reminder_digest_enabled,
+       project_digest_enabled = excluded.project_digest_enabled,
+       project_digest_times_json = excluded.project_digest_times_json,
        updated_at = excluded.updated_at`
-  ).run(userId, JSON.stringify(nextToday), nextTomorrow, nextCallmebotUser, now);
+  ).run(
+    userId,
+    JSON.stringify(nextToday),
+    nextTomorrow,
+    nextCallmebotUser,
+    nextReminderEnabled ? 1 : 0,
+    nextProjectEnabled ? 1 : 0,
+    JSON.stringify(nextProjectTimes),
+    now
+  );
   savePersistentBackupSnapshot();
 
   return {
     userId,
+    reminderDigestEnabled: nextReminderEnabled,
     todayDigestTimes: nextToday,
     tomorrowDigestTime: nextTomorrow,
+    projectDigestEnabled: nextProjectEnabled,
+    projectDigestTimes: nextProjectTimes,
     callmebotUser: nextCallmebotUser,
     updatedAt: now,
   };
@@ -2792,13 +2868,17 @@ export interface CloudReminderSyncItem {
   awaitingResponse: boolean;
   linkedNoteId: string | null;
   linkedNoteTitle: string | null;
+  phoneCall?: boolean;
   createdAt: number;
   completedAt: number | null;
 }
 
 export interface CloudReminderConfigSyncInput {
+  reminderDigestEnabled?: boolean;
   todayDigestTimes: string[];
   tomorrowDigestTime: string;
+  projectDigestEnabled?: boolean;
+  projectDigestTimes?: string[];
   scheduleUpdatedAtMs: number;
   telegramChatId: string;
   telegramUsername: string;
@@ -2850,7 +2930,7 @@ export function reconcileRemindersAndConfigWithCloud(
       const insertCloudRemStmt = db.prepare(
         `INSERT INTO reminders
          (reminder_id, user_id, title, due_date, due_time, status, source, pre_notified, snooze_until, last_alerted_at, auto_retry_count, awaiting_response, recurrence, linked_note_id, linked_note_title, phone_call, created_at, completed_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
 
       for (const item of params.cloudReminders) {
@@ -2912,6 +2992,7 @@ export function reconcileRemindersAndConfigWithCloud(
             cleanRecurrence,
             item.linkedNoteId || null,
             item.linkedNoteTitle || null,
+            item.phoneCall ? 1 : 0,
             createdAt,
             completedAt
           );
@@ -2924,12 +3005,15 @@ export function reconcileRemindersAndConfigWithCloud(
       const cfg = params.cloudConfig;
       const settingsRow = db
         .prepare(
-          'SELECT today_digest_times_json, tomorrow_digest_time, telegram_unlinked_at, updated_at FROM reminder_settings WHERE user_id = ?'
+          'SELECT today_digest_times_json, tomorrow_digest_time, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, telegram_unlinked_at, updated_at FROM reminder_settings WHERE user_id = ?'
         )
         .get(userId) as
         | {
             today_digest_times_json: string;
             tomorrow_digest_time: string;
+            reminder_digest_enabled?: number;
+            project_digest_enabled?: number;
+            project_digest_times_json?: string;
             telegram_unlinked_at: number;
             updated_at: number;
           }
@@ -2948,24 +3032,57 @@ export function reconcileRemindersAndConfigWithCloud(
               .filter((t): t is string => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t.trim()))
               .map((t) => t.trim())
           : [];
-        const nextToday =
-          validToday.length > 0
-            ? Array.from(new Set(validToday)).sort().slice(0, 6)
-            : ['08:00', '12:00'];
+        const nextToday = Array.isArray(cfg.todayDigestTimes)
+          ? Array.from(new Set(validToday)).sort().slice(0, 6)
+          : ['08:00', '12:00'];
+        const rawTomorrow = typeof cfg.tomorrowDigestTime === 'string' ? cfg.tomorrowDigestTime.trim() : '';
         const nextTomorrow =
-          typeof cfg.tomorrowDigestTime === 'string' &&
-          /^\d{2}:\d{2}$/.test(cfg.tomorrowDigestTime.trim())
-            ? cfg.tomorrowDigestTime.trim()
+          rawTomorrow === ''
+            ? ''
+            : /^\d{2}:\d{2}$/.test(rawTomorrow)
+            ? rawTomorrow
             : '22:00';
+        const nextReminderEnabled =
+          typeof cfg.reminderDigestEnabled === 'boolean'
+            ? cfg.reminderDigestEnabled
+              ? 1
+              : 0
+            : settingsRow?.reminder_digest_enabled ?? 1;
+        const nextProjectEnabled =
+          typeof cfg.projectDigestEnabled === 'boolean'
+            ? cfg.projectDigestEnabled
+              ? 1
+              : 0
+            : settingsRow?.project_digest_enabled ?? 1;
+        const validProj = Array.isArray(cfg.projectDigestTimes)
+          ? cfg.projectDigestTimes
+              .filter((t): t is string => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t.trim()))
+              .map((t) => t.trim())
+          : null;
+        const nextProjTimesJson = validProj
+          ? JSON.stringify(Array.from(new Set(validProj)).sort().slice(0, 6))
+          : settingsRow?.project_digest_times_json || '["09:00"]';
 
         db.prepare(
-          `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, telegram_unlinked_at, updated_at)
-           VALUES (?, ?, ?, '', ?, ?)
+          `INSERT INTO reminder_settings (user_id, today_digest_times_json, tomorrow_digest_time, callmebot_user, reminder_digest_enabled, project_digest_enabled, project_digest_times_json, telegram_unlinked_at, updated_at)
+           VALUES (?, ?, ?, '', ?, ?, ?, ?, ?)
            ON CONFLICT(user_id) DO UPDATE SET
              today_digest_times_json = excluded.today_digest_times_json,
              tomorrow_digest_time = excluded.tomorrow_digest_time,
+             reminder_digest_enabled = excluded.reminder_digest_enabled,
+             project_digest_enabled = excluded.project_digest_enabled,
+             project_digest_times_json = excluded.project_digest_times_json,
              updated_at = excluded.updated_at`
-        ).run(userId, JSON.stringify(nextToday), nextTomorrow, telegramUnlinkedAt, cloudScheduleUpdatedAt);
+        ).run(
+          userId,
+          JSON.stringify(nextToday),
+          nextTomorrow,
+          nextReminderEnabled,
+          nextProjectEnabled,
+          nextProjTimesJson,
+          telegramUnlinkedAt,
+          cloudScheduleUpdatedAt
+        );
       }
 
       // Restore Telegram Link if SQLite does not have this specific chat_id yet and it wasn't explicitly unlinked after linking
@@ -4295,7 +4412,7 @@ export function updateProjectTask(
   }
 
   if (nextDueTime && !nextDueDate) {
-    if (updates.dueDate === null) {
+    if (updates.dueDate === null || updates.dueDate === '') {
       nextDueTime = null;
     } else {
       nextDueDate = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);

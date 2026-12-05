@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlarmClock,
   BarChart3,
@@ -70,8 +70,11 @@ export function RemindersWorkspace({
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [settings, setSettings] = useState<ReminderSettingsInfo>({
     userId: '',
+    reminderDigestEnabled: true,
     todayDigestTimes: ['08:00', '12:00'],
     tomorrowDigestTime: '22:00',
+    projectDigestEnabled: true,
+    projectDigestTimes: ['09:00'],
     callmebotUser: '',
     updatedAt: 0,
   });
@@ -84,6 +87,8 @@ export function RemindersWorkspace({
 
   // Schedule editor state
   const [editingSchedule, setEditingSchedule] = useState(false);
+  const editingScheduleRef = useRef(false);
+  editingScheduleRef.current = editingSchedule;
   const [todayTimesInput, setTodayTimesInput] = useState('08:00, 12:00');
   const [tomorrowTimeInput, setTomorrowTimeInput] = useState('22:00');
   const [savingSchedule, setSavingSchedule] = useState(false);
@@ -129,6 +134,10 @@ export function RemindersWorkspace({
           setReminders(data.reminders);
           if (data.settings) {
             setSettings(data.settings);
+            if (!editingScheduleRef.current) {
+              setTodayTimesInput(data.settings.todayDigestTimes.join(', '));
+              setTomorrowTimeInput(data.settings.tomorrowDigestTime);
+            }
           }
           setMalaysiaTime(data.malaysiaTime);
           onCountChange?.(data.reminders.filter((r) => r.status === 'pending').length);
@@ -164,17 +173,21 @@ export function RemindersWorkspace({
       }
     }
 
-    const rawTomorrow = tomorrowTimeInput.trim() || '22:00';
-    const normalizedTomorrow = normalizeHhMm(rawTomorrow);
-    if (!normalizedTomorrow) {
-      onNotify(`明日预告时间格式无效："${rawTomorrow}"，请使用 24 小时制 HH:mm（如 22:00）。`);
-      return;
+    const rawTomorrow = tomorrowTimeInput.trim();
+    let normalizedTomorrow = '';
+    if (rawTomorrow) {
+      const norm = normalizeHhMm(rawTomorrow);
+      if (!norm) {
+        onNotify(`明日预告时间格式无效："${rawTomorrow}"，请使用 24 小时制 HH:mm（如 22:00）或留空关闭。`);
+        return;
+      }
+      normalizedTomorrow = norm;
     }
 
     setSavingSchedule(true);
     try {
       const res = await updateReminderSettingsApi({
-        todayDigestTimes: parsedTodayTimes.length > 0 ? parsedTodayTimes : ['08:00', '12:00'],
+        todayDigestTimes: parsedTodayTimes,
         tomorrowDigestTime: normalizedTomorrow,
       });
       setSettings(res.settings);
@@ -182,7 +195,7 @@ export function RemindersWorkspace({
       setTomorrowTimeInput(res.settings.tomorrowDigestTime);
       setEditingSchedule(false);
       onNotify(
-        `⏰ 已更新并保存至数据库：今日待办 (${res.settings.todayDigestTimes.join(' & ')}) · 明日待办预告 (${res.settings.tomorrowDigestTime})`
+        `⏰ 已更新 Bot #2 推送时间：今日待办 (${res.settings.todayDigestTimes.join(' & ') || '关闭'}) · 明日预告 (${res.settings.tomorrowDigestTime || '关闭'})`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update schedule.');
@@ -904,14 +917,22 @@ export function RemindersWorkspace({
             <div className="flex flex-wrap items-center gap-2.5 text-xs">
               <span className="inline-flex items-center gap-1.5 font-semibold text-[#1A1918]">
                 <SlidersHorizontal className="w-3.5 h-3.5 text-[#1B4332]" />
-                <span>每日自动推送时间 (MYT UTC+8)：</span>
+                <span>Bot #2 自动推送时间 (MYT UTC+8)：</span>
               </span>
-              <span className="font-mono tabular-nums bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
-                🌅 今日待办: {settings.todayDigestTimes.join(', ')}
-              </span>
-              <span className="font-mono tabular-nums bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
-                🌙 明日待办预告: {settings.tomorrowDigestTime}
-              </span>
+              {settings.reminderDigestEnabled ? (
+                <>
+                  <span className="font-mono tabular-nums bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
+                    🌅 今日待办: {settings.todayDigestTimes.join(', ') || '未设置'}
+                  </span>
+                  <span className="font-mono tabular-nums bg-[#EEF4F0] text-[#1B4332] px-2.5 py-1 rounded-md">
+                    🌙 明日待办预告: {settings.tomorrowDigestTime || '已关闭'}
+                  </span>
+                </>
+              ) : (
+                <span className="font-mono bg-[#E9E6DE] text-[#5E5B56] px-2.5 py-1 rounded-md">
+                  ⏸️ Bot #2 每日汇总已关闭（可在系统设置开启）
+                </span>
+              )}
             </div>
             <button
               type="button"

@@ -146,8 +146,11 @@ export interface ReminderItem {
 
 export interface ReminderSettingsInfo {
   userId: string;
-  todayDigestTimes: string[]; // e.g. ["08:00", "12:00"] (Malaysia Time UTC+8)
-  tomorrowDigestTime: string; // e.g. "22:00" (Malaysia Time UTC+8)
+  reminderDigestEnabled: boolean; // Bot #2 toggle
+  todayDigestTimes: string[]; // Bot #2 today summary times e.g. ["08:00", "12:00"] (Malaysia Time UTC+8)
+  tomorrowDigestTime: string; // Bot #2 tomorrow preview time e.g. "22:00" or "" to disable (MYT UTC+8)
+  projectDigestEnabled: boolean; // Bot #3 toggle
+  projectDigestTimes: string[]; // Bot #3 daily project summary times e.g. ["09:00"] (MYT UTC+8)
   callmebotUser: string; // e.g. "@username" for CallMeBot voice calls
   updatedAt: number;
 }

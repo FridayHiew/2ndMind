@@ -744,6 +744,7 @@ async function startServer(): Promise<void> {
               typeof obj.linkedNoteTitle === 'string' && obj.linkedNoteTitle.trim()
                 ? obj.linkedNoteTitle.trim().slice(0, 200)
                 : null,
+            phoneCall: Boolean(obj.phoneCall),
             createdAt:
               typeof obj.createdAt === 'number' && obj.createdAt > 0
                 ? Math.floor(obj.createdAt)
@@ -758,6 +759,10 @@ async function startServer(): Promise<void> {
         let cloudConfig: CloudReminderConfigSyncInput | null = null;
         if (req.body?.cloudConfig && typeof req.body.cloudConfig === 'object') {
           const cfg = req.body.cloudConfig as Record<string, unknown>;
+          const reminderDigestEnabled =
+            typeof cfg.reminderDigestEnabled === 'boolean'
+              ? cfg.reminderDigestEnabled
+              : undefined;
           const todayDigestTimes = Array.isArray(cfg.todayDigestTimes)
             ? cfg.todayDigestTimes
                 .filter((t: unknown): t is string => typeof t === 'string')
@@ -765,6 +770,15 @@ async function startServer(): Promise<void> {
             : ['08:00', '12:00'];
           const tomorrowDigestTime =
             typeof cfg.tomorrowDigestTime === 'string' ? cfg.tomorrowDigestTime.trim() : '22:00';
+          const projectDigestEnabled =
+            typeof cfg.projectDigestEnabled === 'boolean'
+              ? cfg.projectDigestEnabled
+              : undefined;
+          const projectDigestTimes = Array.isArray(cfg.projectDigestTimes)
+            ? cfg.projectDigestTimes
+                .filter((t: unknown): t is string => typeof t === 'string')
+                .map((t: string) => t.trim())
+            : undefined;
           const scheduleUpdatedAtMs =
             typeof cfg.scheduleUpdatedAtMs === 'number' && cfg.scheduleUpdatedAtMs >= 0
               ? Math.floor(cfg.scheduleUpdatedAtMs)
@@ -785,8 +799,11 @@ async function startServer(): Promise<void> {
               : 0;
 
           cloudConfig = {
+            reminderDigestEnabled,
             todayDigestTimes,
             tomorrowDigestTime,
+            projectDigestEnabled,
+            projectDigestTimes,
             scheduleUpdatedAtMs,
             telegramChatId,
             telegramUsername,
@@ -825,17 +842,31 @@ async function startServer(): Promise<void> {
 
   app.put('/api/reminders/settings', requireFirebaseAuth, (req: AuthenticatedRequest, res) => {
     const uid = req.user!.uid;
+    const reminderDigestEnabled =
+      typeof req.body?.reminderDigestEnabled === 'boolean'
+        ? req.body.reminderDigestEnabled
+        : undefined;
     const todayDigestTimes = Array.isArray(req.body?.todayDigestTimes)
       ? req.body.todayDigestTimes.filter((t: unknown): t is string => typeof t === 'string')
       : undefined;
     const tomorrowDigestTime =
       typeof req.body?.tomorrowDigestTime === 'string' ? req.body.tomorrowDigestTime.trim() : undefined;
+    const projectDigestEnabled =
+      typeof req.body?.projectDigestEnabled === 'boolean'
+        ? req.body.projectDigestEnabled
+        : undefined;
+    const projectDigestTimes = Array.isArray(req.body?.projectDigestTimes)
+      ? req.body.projectDigestTimes.filter((t: unknown): t is string => typeof t === 'string')
+      : undefined;
     const callmebotUser =
       typeof req.body?.callmebotUser === 'string' ? req.body.callmebotUser.trim() : undefined;
 
     const settings = updateUserReminderSettings(uid, {
+      reminderDigestEnabled,
       todayDigestTimes,
       tomorrowDigestTime,
+      projectDigestEnabled,
+      projectDigestTimes,
       callmebotUser,
     });
 
@@ -1990,8 +2021,11 @@ async function startServer(): Promise<void> {
     try {
       const userId = req.user!.uid;
       const body = (req.body || {}) as UpdateSystemSettingsInput & {
+        reminderDigestEnabled?: boolean;
         todayDigestTimes?: string[];
         tomorrowDigestTime?: string;
+        projectDigestEnabled?: boolean;
+        projectDigestTimes?: string[];
         callmebotUser?: string;
       };
 
@@ -1999,11 +2033,18 @@ async function startServer(): Promise<void> {
       syncActiveGeminiModelFromSettings();
 
       if (
+        typeof body.reminderDigestEnabled === 'boolean' ||
         Array.isArray(body.todayDigestTimes) ||
         typeof body.tomorrowDigestTime === 'string' ||
+        typeof body.projectDigestEnabled === 'boolean' ||
+        Array.isArray(body.projectDigestTimes) ||
         typeof body.callmebotUser === 'string'
       ) {
         updateUserReminderSettings(userId, {
+          reminderDigestEnabled:
+            typeof body.reminderDigestEnabled === 'boolean'
+              ? body.reminderDigestEnabled
+              : undefined,
           todayDigestTimes: Array.isArray(body.todayDigestTimes)
             ? body.todayDigestTimes
             : undefined,
@@ -2011,6 +2052,13 @@ async function startServer(): Promise<void> {
             typeof body.tomorrowDigestTime === 'string'
               ? body.tomorrowDigestTime
               : undefined,
+          projectDigestEnabled:
+            typeof body.projectDigestEnabled === 'boolean'
+              ? body.projectDigestEnabled
+              : undefined,
+          projectDigestTimes: Array.isArray(body.projectDigestTimes)
+            ? body.projectDigestTimes
+            : undefined,
           callmebotUser:
             typeof body.callmebotUser === 'string' ? body.callmebotUser : undefined,
         });

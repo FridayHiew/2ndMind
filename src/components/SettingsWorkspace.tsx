@@ -94,9 +94,12 @@ export function SettingsWorkspace({
   const [bot4TokenInput, setBot4TokenInput] = useState('');
   const [appUrlInput, setAppUrlInput] = useState('http://localhost:3000');
 
-  // Schedule & CallMeBot state
+  // Per-Bot Schedule & CallMeBot state
+  const [reminderDigestEnabled, setReminderDigestEnabled] = useState(true);
   const [todayTimesInput, setTodayTimesInput] = useState('08:00, 12:00');
   const [tomorrowTimeInput, setTomorrowTimeInput] = useState('22:00');
+  const [projectDigestEnabled, setProjectDigestEnabled] = useState(true);
+  const [projectTimesInput, setProjectTimesInput] = useState('09:00');
   const [callmebotUserInput, setCallmebotUserInput] = useState('');
 
   // Account state
@@ -123,8 +126,11 @@ export function SettingsWorkspace({
     setAppUrlInput(s.appUrl || 'http://localhost:3000');
 
     if (res.reminderSettings) {
-      setTodayTimesInput((res.reminderSettings.todayDigestTimes || ['08:00', '12:00']).join(', '));
-      setTomorrowTimeInput(res.reminderSettings.tomorrowDigestTime || '22:00');
+      setReminderDigestEnabled(res.reminderSettings.reminderDigestEnabled ?? true);
+      setTodayTimesInput((res.reminderSettings.todayDigestTimes || []).join(', '));
+      setTomorrowTimeInput(res.reminderSettings.tomorrowDigestTime ?? '22:00');
+      setProjectDigestEnabled(res.reminderSettings.projectDigestEnabled ?? true);
+      setProjectTimesInput((res.reminderSettings.projectDigestTimes || ['09:00']).join(', '));
       setCallmebotUserInput(res.reminderSettings.callmebotUser || '');
     }
   };
@@ -255,41 +261,63 @@ export function SettingsWorkspace({
       return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
     };
 
-    const rawTodayTokens = todayTimesInput
-      .split(/[,，\s]+/)
-      .map((t) => t.trim())
-      .filter(Boolean);
-    const parsedTodayTimes: string[] = [];
-    for (const token of rawTodayTokens) {
-      const norm = normalizeHHmm(token);
+    const parseTimeList = (rawInput: string, botLabel: string): string[] | null => {
+      const tokens = rawInput
+        .split(/[,，\s]+/)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      const list: string[] = [];
+      for (const token of tokens) {
+        const norm = normalizeHHmm(token);
+        if (!norm) {
+          onShowToast(`${botLabel}时间格式无效：“${token}”，请使用 24 小时制 HH:mm（例如 08:00, 12:00）。`);
+          return null;
+        }
+        if (!list.includes(norm)) {
+          list.push(norm);
+        }
+      }
+      return list;
+    };
+
+    const parsedTodayTimes = parseTimeList(todayTimesInput, 'Bot #2 今日汇总');
+    if (parsedTodayTimes === null) return;
+
+    const trimmedTomorrow = tomorrowTimeInput.trim();
+    let normalizedTomorrow = '';
+    if (trimmedTomorrow) {
+      const norm = normalizeHHmm(trimmedTomorrow);
       if (!norm) {
-        onShowToast(`每日播报时间格式无效：“${token}”，请使用 24 小时制 HH:mm（例如 08:00, 12:00）。`);
+        onShowToast(`Bot #2 明日预告时间格式无效：“${trimmedTomorrow}”，请使用 HH:mm（如 22:00）或留空关闭。`);
         return;
       }
-      if (!parsedTodayTimes.includes(norm)) {
-        parsedTodayTimes.push(norm);
-      }
+      normalizedTomorrow = norm;
     }
-    if (parsedTodayTimes.length === 0) {
-      onShowToast('请至少填写一个有效的每日待办播报时间（例如 08:00, 12:00）。');
+
+    if (reminderDigestEnabled && parsedTodayTimes.length === 0 && !normalizedTomorrow) {
+      onShowToast('Bot #2 已开启定时播报，请至少填写一个「今日汇总时间」或「明日预告时间」。');
       return;
     }
 
-    const normalizedTomorrow = normalizeHHmm(tomorrowTimeInput);
-    if (!normalizedTomorrow) {
-      onShowToast(`明日预告时间格式无效：“${tomorrowTimeInput.trim()}”，请使用 24 小时制 HH:mm（例如 22:00）。`);
+    const parsedProjectTimes = parseTimeList(projectTimesInput, 'Bot #3 项目汇总');
+    if (parsedProjectTimes === null) return;
+    if (projectDigestEnabled && parsedProjectTimes.length === 0) {
+      onShowToast('Bot #3 已开启定时播报，请填写至少一个时间（如 09:00），或点击关闭 Bot #3 播报。');
       return;
     }
 
     setSavingSchedule(true);
     try {
       const res = await updateSettingsApi({
+        reminderDigestEnabled,
         todayDigestTimes: parsedTodayTimes,
         tomorrowDigestTime: normalizedTomorrow,
+        projectDigestEnabled,
+        projectDigestTimes: parsedProjectTimes,
         callmebotUser: callmebotUserInput.trim(),
       });
       hydrateFromResponse(res);
-      onShowToast('每日定时播报与语音电话设置已保存！');
+      onShowToast('各 Bot 每日定时播报与语音电话设置已保存！');
     } catch (err) {
       onShowToast(err instanceof Error ? err.message : '保存定时播报设置失败');
     } finally {
@@ -1072,7 +1100,7 @@ export function SettingsWorkspace({
         {(activeSection === 'all' || activeSection === 'schedule') && (
         <form
           onSubmit={handleSaveSchedule}
-          className="bg-white border border-[#E5E2DC] rounded-xl p-5 sm:p-6 space-y-4"
+          className="bg-white border border-[#E5E2DC] rounded-xl p-5 sm:p-6 space-y-5"
         >
           <div className="flex items-center gap-2.5 border-b border-[#E5E2DC] pb-4">
             <div className="w-9 h-9 rounded-lg bg-[#1B4332]/10 text-[#1B4332] flex items-center justify-center">
@@ -1080,52 +1108,176 @@ export function SettingsWorkspace({
             </div>
             <div>
               <h2 className="text-base font-semibold text-[#1A1918]">
-                3. 每日定时播报与语音电话提醒 (Daily Schedule & CallMeBot)
+                3. 各 Bot 每日定时播报与语音电话设置 (Per-Bot Schedule & CallMeBot)
               </h2>
               <p className="text-xs text-[#5E5B56]">
-                所有时间均按马来西亚时间 (MYT UTC+8) 准点触发。
+                每个 Bot 独立管理播报时间与开关（均按马来西亚时间 MYT UTC+8 准点触发）；不需要播报的 Bot 可随时关闭或默认无播报。
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div>
-              <label className="block text-xs font-medium text-[#3E3C38] mb-1">
-                今日待办汇总时间 (可填多个，逗号分隔)
-              </label>
-              <input
-                type="text"
-                value={todayTimesInput}
-                onChange={(e) => setTodayTimesInput(e.target.value)}
-                placeholder="08:00, 12:00"
-                className="w-full px-3 py-2 text-sm bg-[#FAF8F5] border border-[#D5D1C8] rounded-lg text-[#1A1918] font-mono focus:outline-none focus:border-[#1B4332]"
-              />
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Bot #1 & Bot #4: No Scheduled Broadcasts */}
+            <div className="p-4 rounded-xl bg-[#FAF8F5] border border-[#E5E2DC] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-[#1A1918]">
+                  📚 Bot #1 知识库 & 🧠 Bot #4 AI 参谋
+                </div>
+                <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-[#E9E6DE] text-[#5E5B56]">
+                  无定时播报
+                </span>
+              </div>
+              <p className="text-xs text-[#5E5B56] leading-relaxed">
+                这两个 Bot 仅在你主动发消息、上传文件或提问时才回应，<strong>不会做任何每日定时群发或打扰</strong>。
+              </p>
+              <div className="pt-1 border-t border-[#E5E2DC] text-[11px] text-[#7A766F] space-y-1">
+                <div>
+                  • <strong>📚 Bot #1</strong>
+                  {data?.botInfo?.username ? ` (@${data.botInfo.username})` : ''}：知识库检索、文档归档、语音记笔记
+                </div>
+                <div>
+                  • <strong>🧠 Bot #4</strong>
+                  {data?.botInfo?.agentBot?.username
+                    ? ` (@${data.botInfo.agentBot.username})`
+                    : ''}
+                  ：自由多轮讨论、按需读库与提案确认
+                </div>
+              </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#3E3C38] mb-1">
-                明日待办晚间预告时间 (HH:mm)
-              </label>
-              <input
-                type="text"
-                value={tomorrowTimeInput}
-                onChange={(e) => setTomorrowTimeInput(e.target.value)}
-                placeholder="22:00"
-                className="w-full px-3 py-2 text-sm bg-[#FAF8F5] border border-[#D5D1C8] rounded-lg text-[#1A1918] font-mono focus:outline-none focus:border-[#1B4332]"
-              />
+            {/* Bot #3: Work Project To-Do Bot */}
+            <div
+              className={`p-4 rounded-xl border space-y-3 transition-colors ${
+                projectDigestEnabled
+                  ? 'bg-[#FAF8F5] border-[#1B4332]/30'
+                  : 'bg-[#FAF8F5]/60 border-[#E5E2DC]'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-semibold text-[#1A1918]">
+                    🗂️ Bot #3 工作项目待办
+                    {data?.botInfo?.projectBot?.username && (
+                      <span className="ml-1.5 text-xs font-mono font-normal text-[#1B4332]">
+                        @{data.botInfo.projectBot.username}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-[#5E5B56]">
+                    按项目 (#1, #2…) 分条播报未完成 Project To-Do
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setProjectDigestEnabled((prev) => !prev)}
+                  className={`px-3 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    projectDigestEnabled
+                      ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                      : 'bg-white text-[#5E5B56] border-[#D5D1C8]'
+                  }`}
+                >
+                  {projectDigestEnabled ? '已开启播报' : '已关闭 (无播报)'}
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#3E3C38] mb-1">
+                  每日项目汇总播报时间 (MYT HH:mm，多个时间逗号隔开)
+                </label>
+                <input
+                  type="text"
+                  value={projectTimesInput}
+                  onChange={(e) => setProjectTimesInput(e.target.value)}
+                  disabled={!projectDigestEnabled}
+                  placeholder="09:00"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D5D1C8] rounded-lg text-[#1A1918] font-mono focus:outline-none focus:border-[#1B4332] disabled:opacity-50"
+                />
+              </div>
+
+              <p className="text-[11px] text-[#7A766F] leading-relaxed">
+                {data?.botInfo?.projectBot?.configured
+                  ? `✅ 将固定由 Bot #3 (@${data.botInfo.projectBot.username}) 独立发送，与 Bot #2 互不干扰。`
+                  : '⚠️ 目前尚未单独配置 Bot #3 Token；若开启播报将暂由 Bot #2/#1 代发，建议无需项目播报时点上方切换为「已关闭」，或在步骤 2 配置独立 Bot #3。'}
+              </p>
+            </div>
+          </div>
+
+          {/* Bot #2: Personal Reminder Bot + CallMeBot */}
+          <div
+            className={`p-4 rounded-xl border space-y-4 transition-colors ${
+              reminderDigestEnabled
+                ? 'bg-[#FAF8F5] border-[#1B4332]/30'
+                : 'bg-[#FAF8F5]/60 border-[#E5E2DC]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-semibold text-[#1A1918]">
+                  ⏰ Bot #2 个人日程提醒
+                  {data?.botInfo?.reminderBot?.username && (
+                    <span className="ml-1.5 text-xs font-mono font-normal text-[#1B4332]">
+                      @{data.botInfo.reminderBot.username}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-[#5E5B56]">
+                  负责每天个人待办汇总、明日预告与周日总结（注：单条具体时间任务的 5 分钟前闹钟始终生效）
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReminderDigestEnabled((prev) => !prev)}
+                className={`px-3 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                  reminderDigestEnabled
+                    ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                    : 'bg-white text-[#5E5B56] border-[#D5D1C8]'
+                }`}
+              >
+                {reminderDigestEnabled ? '已开启定时汇总' : '已关闭定时汇总'}
+              </button>
             </div>
 
-            <div>
-              <label className="block text-xs font-medium text-[#3E3C38] mb-1">
-                CallMeBot 语音电话用户名 (@username)
-              </label>
-              <input
-                type="text"
-                value={callmebotUserInput}
-                onChange={(e) => setCallmebotUserInput(e.target.value)}
-                placeholder="@your_telegram_username"
-                className="w-full px-3 py-2 text-sm bg-[#FAF8F5] border border-[#D5D1C8] rounded-lg text-[#1A1918] font-mono focus:outline-none focus:border-[#1B4332]"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#3E3C38] mb-1">
+                  今日待办汇总时间 (可填多个，逗号分隔)
+                </label>
+                <input
+                  type="text"
+                  value={todayTimesInput}
+                  onChange={(e) => setTodayTimesInput(e.target.value)}
+                  disabled={!reminderDigestEnabled}
+                  placeholder="08:00, 12:00"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D5D1C8] rounded-lg text-[#1A1918] font-mono focus:outline-none focus:border-[#1B4332] disabled:opacity-50"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#3E3C38] mb-1">
+                  明日待办晚间预告时间 (HH:mm，留空则关闭)
+                </label>
+                <input
+                  type="text"
+                  value={tomorrowTimeInput}
+                  onChange={(e) => setTomorrowTimeInput(e.target.value)}
+                  disabled={!reminderDigestEnabled}
+                  placeholder="22:00"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D5D1C8] rounded-lg text-[#1A1918] font-mono focus:outline-none focus:border-[#1B4332] disabled:opacity-50"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#3E3C38] mb-1">
+                  CallMeBot 语音电话用户名 (@username)
+                </label>
+                <input
+                  type="text"
+                  value={callmebotUserInput}
+                  onChange={(e) => setCallmebotUserInput(e.target.value)}
+                  placeholder="@your_telegram_username"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#D5D1C8] rounded-lg text-[#1A1918] font-mono focus:outline-none focus:border-[#1B4332]"
+                />
+              </div>
             </div>
           </div>
 
@@ -1140,7 +1292,7 @@ export function SettingsWorkspace({
               ) : (
                 <Save className="w-3.5 h-3.5" />
               )}
-              <span>保存定时播报设置</span>
+              <span>保存各 Bot 定时播报设置</span>
             </button>
           </div>
         </form>

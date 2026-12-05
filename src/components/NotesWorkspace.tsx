@@ -143,6 +143,17 @@ export function NotesWorkspace({
   const loadedUpdatedAtRef = useRef<number>(0);
   const dirtyRevisionRef = useRef<number>(0);
   const autoSaveTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<{
+    noteId: string;
+    title: string;
+    content: string;
+    col: string;
+    tags: string[];
+    attachments: NoteAttachment[];
+  } | null>(null);
+  const onSaveNoteRef = useRef(onSaveNote);
+  onSaveNoteRef.current = onSaveNote;
+  const previewImageUrlRef = useRef<string | null>(null);
 
   const filteredNotes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -178,18 +189,43 @@ export function NotesWorkspace({
       return;
     }
     const isDifferentNote = loadedNoteIdRef.current !== activeNote.id;
+    const hasExternalFieldDiff =
+      activeNote.title !== draftTitle ||
+      activeNote.content !== draftContent ||
+      activeNote.collection !== draftCollection ||
+      JSON.stringify(activeNote.tags) !== JSON.stringify(draftTags) ||
+      JSON.stringify(activeNote.attachments || []) !== JSON.stringify(draftAttachments);
     const isExternalSyncUpdate =
       !isDifferentNote &&
       activeNote.updatedAtMs > loadedUpdatedAtRef.current &&
-      saveState === 'saved';
+      saveState === 'saved' &&
+      hasExternalFieldDiff;
 
     if (isDifferentNote || isExternalSyncUpdate) {
-      if (isDifferentNote && autoSaveTimerRef.current) {
-        window.clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
+      if (isDifferentNote) {
+        if (autoSaveTimerRef.current) {
+          window.clearTimeout(autoSaveTimerRef.current);
+          autoSaveTimerRef.current = null;
+        }
+        const pending = pendingSaveRef.current;
+        if (pending && pending.noteId !== activeNote.id) {
+          pendingSaveRef.current = null;
+          void onSaveNoteRef
+            .current(pending.noteId, {
+              title: pending.title.trim() || 'Untitled Note',
+              content: pending.content,
+              collection: pending.col,
+              tags: pending.tags,
+              attachments: pending.attachments,
+            })
+            .catch(() => undefined);
+        }
       }
       loadedNoteIdRef.current = activeNote.id;
-      loadedUpdatedAtRef.current = activeNote.updatedAtMs;
+      loadedUpdatedAtRef.current = Math.max(
+        loadedUpdatedAtRef.current,
+        activeNote.updatedAtMs
+      );
       setDraftTitle(activeNote.title);
       setDraftContent(activeNote.content);
       setDraftCollection(activeNote.collection);
@@ -201,8 +237,10 @@ export function NotesWorkspace({
         setConfirmDeleteId(null);
       }
       setSaveState('saved');
+    } else if (!isDifferentNote && activeNote.updatedAtMs > loadedUpdatedAtRef.current) {
+      loadedUpdatedAtRef.current = activeNote.updatedAtMs;
     }
-  }, [activeNote, saveState]);
+  }, [activeNote, saveState, draftTitle, draftContent, draftCollection, draftTags, draftAttachments]);
 
   // Auto-select first note when notes load and nothing is selected
   useEffect(() => {
@@ -220,6 +258,9 @@ export function NotesWorkspace({
     attachments: NoteAttachment[]
   ) => {
     const saveRevision = dirtyRevisionRef.current;
+    if (pendingSaveRef.current?.noteId === noteId) {
+      pendingSaveRef.current = null;
+    }
     setSaveState('saving');
     try {
       await onSaveNote(noteId, {
@@ -234,7 +275,9 @@ export function NotesWorkspace({
         setSaveState('saved');
       }
     } catch {
-      setSaveState('dirty');
+      if (dirtyRevisionRef.current === saveRevision) {
+        setSaveState('dirty');
+      }
     }
   };
 
@@ -247,6 +290,7 @@ export function NotesWorkspace({
     attachments: NoteAttachment[]
   ) => {
     dirtyRevisionRef.current += 1;
+    pendingSaveRef.current = { noteId, title, content, col, tags, attachments };
     setSaveState('dirty');
     if (autoSaveTimerRef.current) {
       window.clearTimeout(autoSaveTimerRef.current);
@@ -260,6 +304,24 @@ export function NotesWorkspace({
     return () => {
       if (autoSaveTimerRef.current) {
         window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      const pending = pendingSaveRef.current;
+      if (pending) {
+        pendingSaveRef.current = null;
+        void onSaveNoteRef
+          .current(pending.noteId, {
+            title: pending.title.trim() || 'Untitled Note',
+            content: pending.content,
+            collection: pending.col,
+            tags: pending.tags,
+            attachments: pending.attachments,
+          })
+          .catch(() => undefined);
+      }
+      if (previewImageUrlRef.current) {
+        URL.revokeObjectURL(previewImageUrlRef.current);
+        previewImageUrlRef.current = null;
       }
     };
   }, []);
@@ -459,6 +521,10 @@ export function NotesWorkspace({
   const handlePreviewImageAttachment = async (att: NoteAttachment) => {
     try {
       const url = await fetchAttachmentBlobUrl(att.id);
+      if (previewImageUrlRef.current) {
+        URL.revokeObjectURL(previewImageUrlRef.current);
+      }
+      previewImageUrlRef.current = url;
       setPreviewImage({ fileName: att.fileName, url });
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not preview image.');
@@ -466,10 +532,13 @@ export function NotesWorkspace({
   };
 
   const closePreviewImage = () => {
-    if (previewImage) {
+    if (previewImageUrlRef.current) {
+      URL.revokeObjectURL(previewImageUrlRef.current);
+      previewImageUrlRef.current = null;
+    } else if (previewImage) {
       URL.revokeObjectURL(previewImage.url);
-      setPreviewImage(null);
     }
+    setPreviewImage(null);
   };
 
   const insertMarkdown = (before: string, after = '', placeholder = '') => {

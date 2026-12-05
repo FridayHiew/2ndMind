@@ -1850,33 +1850,83 @@ function formatAllPendingTasksMessage(
 }
 
 let schedulerRunning = false;
+let schedulerTickInFlight = false;
 const AUTO_RETRY_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const MAX_AUTO_RETRIES = 3; // Repeat up to 3 times if no response, then stop
+const recentCallMeBotTriggers = new Map<string, number>();
 
-export async function runReminderSchedulerTick(): Promise<void> {
-  const deliveryToken = getActiveReminderDeliveryToken();
-  if (!deliveryToken) return;
-  const links = getAllTelegramLinks();
-  if (links.length === 0) return;
+async function triggerCallMeBotVoiceCall(params: {
+  userId: string;
+  taskId: string;
+  title: string;
+  callmebotUser: string;
+  userLinks: Array<{ chatId: string; username: string; firstName: string }>;
+  reasonText: string;
+}): Promise<void> {
+  const configuredTarget = (params.callmebotUser || '').trim();
+  const privateUsernameLink = params.userLinks.find(
+    (l) => !l.chatId.startsWith('-') && Boolean(l.username && l.username.trim())
+  );
+  let target = configuredTarget || (privateUsernameLink ? `@${privateUsernameLink.username.trim()}` : '');
+  target = target.trim();
+  if (!target) return;
 
-  const nowMs = Date.now();
-  const myt = getMalaysiaDateTime(nowMs);
-  const tomorrowMyt = getTomorrowMalaysiaDate(nowMs);
-
-  // Group linked chats by userId so if a user linked 2+ Telegram accounts or group chats,
-  // every linked chat receives the scheduled alarm/digest without prematurely marking the task as notified after the first chat!
-  const linksByUser = new Map<string, typeof links>();
-  for (const l of links) {
-    const list = linksByUser.get(l.userId) || [];
-    list.push(l);
-    linksByUser.set(l.userId, list);
+  if (!target.startsWith('@') && !target.startsWith('+')) {
+    target = `@${target}`;
   }
 
-  for (const [userId, userLinks] of linksByUser.entries()) {
-    const primaryLink = userLinks[0];
-    try {
-      const allPending = getPendingRemindersForUser(userId);
-      const dueOrOverdue = getPendingRemindersDueOnOrBefore(userId, myt.dateStr);
+  const dedupeKey = `${params.userId}:${params.taskId}`;
+  const now = Date.now();
+  const prev = recentCallMeBotTriggers.get(dedupeKey) || 0;
+  if (now - prev < 60_000) return;
+  recentCallMeBotTriggers.set(dedupeKey, now);
+
+  const spokenText = `${params.reasonText}: ${params.title}`.slice(0, 220);
+  const url = `https://api.callmebot.com/start.php?user=${encodeURIComponent(target)}&text=${encodeURIComponent(
+    spokenText
+  )}&lang=zh-CN-Standard-A&rpt=2`;
+
+  try {
+    const res = await fetch(url, { method: 'GET', signal: AbortSignal.timeout(10_000) });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      console.warn('[CallMeBot] Voice call API returned', res.status, body.slice(0, 160));
+    }
+  } catch (err) {
+    console.warn('[CallMeBot] Voice call request failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+export async function runReminderSchedulerTick(): Promise<void> {
+  if (schedulerTickInFlight) return;
+  schedulerTickInFlight = true;
+  try {
+    const deliveryToken = getActiveReminderDeliveryToken();
+    const projectDeliveryToken = getActiveProjectDeliveryToken();
+    if (!deliveryToken && !projectDeliveryToken) return;
+    const links = getAllTelegramLinks();
+    if (links.length === 0) return;
+
+    const nowMs = Date.now();
+    const myt = getMalaysiaDateTime(nowMs);
+    const tomorrowMyt = getTomorrowMalaysiaDate(nowMs);
+
+    // Group linked chats by userId so if a user linked 2+ Telegram accounts or group chats,
+    // every linked chat receives the scheduled alarm/digest without prematurely marking the task as notified after the first chat!
+    const linksByUser = new Map<string, typeof links>();
+    for (const l of links) {
+      const list = linksByUser.get(l.userId) || [];
+      list.push(l);
+      linksByUser.set(l.userId, list);
+    }
+
+    for (const [userId, userLinks] of linksByUser.entries()) {
+      const primaryLink = userLinks[0];
+      try {
+        const settings = getUserReminderSettings(userId);
+        if (deliveryToken) {
+          const allPending = getPendingRemindersForUser(userId);
+          const dueOrOverdue = getPendingRemindersDueOnOrBefore(userId, myt.dateStr);
 
       // 1. Check Snoozed Reminders (snoozeUntil <= nowMs) -> ALARM RINGS!
       const dueSnoozed = allPending.filter(
@@ -1903,6 +1953,17 @@ export async function runReminderSchedulerTick(): Promise<void> {
             buildAlarmButtons(task),
             deliveryToken
           );
+        }
+
+        if (task.phoneCall) {
+          void triggerCallMeBotVoiceCall({
+            userId,
+            taskId: task.id,
+            title: task.title,
+            callmebotUser: settings.callmebotUser,
+            userLinks,
+            reasonText: 'KnowledgeBot 延后电话提醒',
+          });
         }
 
         recordTelegramActivity({
@@ -1953,6 +2014,17 @@ export async function runReminderSchedulerTick(): Promise<void> {
               buildAlarmButtons(task),
               deliveryToken
             );
+          }
+
+          if (task.phoneCall) {
+            void triggerCallMeBotVoiceCall({
+              userId,
+              taskId: task.id,
+              title: task.title,
+              callmebotUser: settings.callmebotUser,
+              userLinks,
+              reasonText: `KnowledgeBot ${task.dueTime} 即将开始提醒`,
+            });
           }
 
           recordTelegramActivity({
@@ -2007,6 +2079,17 @@ export async function runReminderSchedulerTick(): Promise<void> {
           );
         }
 
+        if (updatedTask.phoneCall) {
+          void triggerCallMeBotVoiceCall({
+            userId,
+            taskId: updatedTask.id,
+            title: updatedTask.title,
+            callmebotUser: settings.callmebotUser,
+            userLinks,
+            reasonText: `KnowledgeBot 第${attemptNum}次紧急追呼提醒`,
+          });
+        }
+
         recordTelegramActivity({
           userId,
           chatId: primaryLink.chatId,
@@ -2019,131 +2102,132 @@ export async function runReminderSchedulerTick(): Promise<void> {
         });
       }
 
-      // 3. Check User's Configured Today Digest Times (default ["08:00", "12:00"])
-      const settings = getUserReminderSettings(userId);
-      for (let i = 0; i < settings.todayDigestTimes.length; i++) {
-        const slotTime = settings.todayDigestTimes[i];
-        const m = slotTime.match(/^(\d{2}):(\d{2})$/);
-        if (!m) continue;
-        const slotMins = Number(m[1]) * 60 + Number(m[2]);
-        const slotKey = `today_${slotTime}`;
+      // 3. Check Bot #2's Configured Today Digest Times (default ["08:00", "12:00"]) — only if reminderDigestEnabled
+      if (settings.reminderDigestEnabled) {
+        for (let i = 0; i < settings.todayDigestTimes.length; i++) {
+          const slotTime = settings.todayDigestTimes[i];
+          const m = slotTime.match(/^(\d{2}):(\d{2})$/);
+          if (!m) continue;
+          const slotMins = Number(m[1]) * 60 + Number(m[2]);
+          const slotKey = `today_${slotTime}`;
 
-        // Trigger within a 90-minute grace window after slotTime if not yet sent today
-        if (
-          myt.totalMinutes >= slotMins &&
-          myt.totalMinutes <= slotMins + 90 &&
-          !hasDigestBeenSent(userId, myt.dateStr, slotKey)
-        ) {
-          markDigestSent(userId, myt.dateStr, slotKey);
-          const stillPending = getPendingRemindersDueOnOrBefore(userId, myt.dateStr);
-          if (stillPending.length > 0) {
-            const label =
-              i === 0
-                ? `🌅 ${slotTime} 今日待办提醒`
-                : `☀️ ${slotTime} 未完成待办复查提醒`;
-            const digest = formatDigestMessage(stillPending, myt.dateStr, label);
-            for (const targetLink of userLinks) {
-              await sendTelegramHtmlMessage(
-                targetLink.chatId,
-                digest.htmlText,
-                digest.inlineKeyboard,
-                deliveryToken
-              );
+          // Trigger within a 90-minute grace window after slotTime if not yet sent today
+          if (
+            myt.totalMinutes >= slotMins &&
+            myt.totalMinutes <= slotMins + 90 &&
+            !hasDigestBeenSent(userId, myt.dateStr, slotKey)
+          ) {
+            markDigestSent(userId, myt.dateStr, slotKey);
+            const stillPending = getPendingRemindersDueOnOrBefore(userId, myt.dateStr);
+            if (stillPending.length > 0) {
+              const label =
+                i === 0
+                  ? `🌅 ${slotTime} 今日待办提醒`
+                  : `☀️ ${slotTime} 未完成待办复查提醒`;
+              const digest = formatDigestMessage(stillPending, myt.dateStr, label);
+              for (const targetLink of userLinks) {
+                await sendTelegramHtmlMessage(
+                  targetLink.chatId,
+                  digest.htmlText,
+                  digest.inlineKeyboard,
+                  deliveryToken
+                );
+              }
+              recordTelegramActivity({
+                userId,
+                chatId: primaryLink.chatId,
+                question: `[${label}] ${myt.dateStr}`,
+                answerPreview: `${stillPending.length} pending tasks`,
+                citationCount: stillPending.length,
+                isSimulated: false,
+              });
             }
-            recordTelegramActivity({
-              userId,
-              chatId: primaryLink.chatId,
-              question: `[${label}] ${myt.dateStr}`,
-              answerPreview: `${stillPending.length} pending tasks`,
-              citationCount: stillPending.length,
-              isSimulated: false,
-            });
+          }
+        }
+
+        // 4. Check Bot #2's Configured Tomorrow Preview Time (default "22:00" tonight; "" disables it)
+        if (settings.tomorrowDigestTime) {
+          const tmMatch = settings.tomorrowDigestTime.match(/^(\d{2}):(\d{2})$/);
+          if (tmMatch) {
+            const tmMins = Number(tmMatch[1]) * 60 + Number(tmMatch[2]);
+            const tmKey = `tomorrow_${settings.tomorrowDigestTime}`;
+
+            if (
+              myt.totalMinutes >= tmMins &&
+              myt.totalMinutes <= tmMins + 90 &&
+              !hasDigestBeenSent(userId, myt.dateStr, tmKey)
+            ) {
+              markDigestSent(userId, myt.dateStr, tmKey);
+              const tomorrowTasks = getPendingRemindersForExactDate(
+                userId,
+                tomorrowMyt.dateStr
+              );
+              const todayUnfinished = getPendingRemindersDueOnOrBefore(
+                userId,
+                myt.dateStr
+              );
+              if (tomorrowTasks.length > 0 || todayUnfinished.length > 0) {
+                const preview = formatTomorrowPreviewMessage(
+                  tomorrowTasks,
+                  tomorrowMyt.dateStr,
+                  todayUnfinished.length
+                );
+                for (const targetLink of userLinks) {
+                  await sendTelegramHtmlMessage(
+                    targetLink.chatId,
+                    preview.htmlText,
+                    preview.inlineKeyboard,
+                    deliveryToken
+                  );
+                }
+                recordTelegramActivity({
+                  userId,
+                  chatId: primaryLink.chatId,
+                  question: `[🌙 ${settings.tomorrowDigestTime} 明日待办预告] ${tomorrowMyt.dateStr}`,
+                  answerPreview: `${tomorrowTasks.length} tomorrow tasks`,
+                  citationCount: tomorrowTasks.length,
+                  isSimulated: false,
+                });
+              }
+            }
+
+            // 5. Sunday Evening Weekly Summary & Next-7-Days Preview (myt.weekdayIndex === 0)
+            const weeklyKey = `weekly_sunday_${settings.tomorrowDigestTime}`;
+            if (
+              myt.weekdayIndex === 0 &&
+              myt.totalMinutes >= tmMins &&
+              myt.totalMinutes <= tmMins + 90 &&
+              !hasDigestBeenSent(userId, myt.dateStr, weeklyKey)
+            ) {
+              markDigestSent(userId, myt.dateStr, weeklyKey);
+              const weeklyReport = formatWeeklySummaryMessage(userId, nowMs);
+              if (weeklyReport.taskCount > 0) {
+                for (const targetLink of userLinks) {
+                  await sendTelegramHtmlMessage(
+                    targetLink.chatId,
+                    weeklyReport.htmlText,
+                    weeklyReport.inlineKeyboard,
+                    deliveryToken
+                  );
+                }
+                recordTelegramActivity({
+                  userId,
+                  chatId: primaryLink.chatId,
+                  question: `[📊 周日晚间总结 & 下周日程预览] ${myt.dateStr}`,
+                  answerPreview: weeklyReport.plainText.slice(0, 200),
+                  citationCount: weeklyReport.taskCount,
+                  isSimulated: false,
+                });
+              }
+            }
           }
         }
       }
-
-      // 4. Check User's Configured Tomorrow Preview Time (default "22:00" tonight)
-      if (settings.tomorrowDigestTime) {
-        const tmMatch = settings.tomorrowDigestTime.match(/^(\d{2}):(\d{2})$/);
-        if (tmMatch) {
-          const tmMins = Number(tmMatch[1]) * 60 + Number(tmMatch[2]);
-          const tmKey = `tomorrow_${settings.tomorrowDigestTime}`;
-
-          if (
-            myt.totalMinutes >= tmMins &&
-            myt.totalMinutes <= tmMins + 90 &&
-            !hasDigestBeenSent(userId, myt.dateStr, tmKey)
-          ) {
-            markDigestSent(userId, myt.dateStr, tmKey);
-            const tomorrowTasks = getPendingRemindersForExactDate(
-              userId,
-              tomorrowMyt.dateStr
-            );
-            const todayUnfinished = getPendingRemindersDueOnOrBefore(
-              userId,
-              myt.dateStr
-            );
-            if (tomorrowTasks.length > 0 || todayUnfinished.length > 0) {
-              const preview = formatTomorrowPreviewMessage(
-                tomorrowTasks,
-                tomorrowMyt.dateStr,
-                todayUnfinished.length
-              );
-              for (const targetLink of userLinks) {
-                await sendTelegramHtmlMessage(
-                  targetLink.chatId,
-                  preview.htmlText,
-                  preview.inlineKeyboard,
-                  deliveryToken
-                );
-              }
-              recordTelegramActivity({
-                userId,
-                chatId: primaryLink.chatId,
-                question: `[🌙 ${settings.tomorrowDigestTime} 明日待办预告] ${tomorrowMyt.dateStr}`,
-                answerPreview: `${tomorrowTasks.length} tomorrow tasks`,
-                citationCount: tomorrowTasks.length,
-                isSimulated: false,
-              });
-            }
-          }
-
-          // 5. Sunday Evening Weekly Summary & Next-7-Days Preview (myt.weekdayIndex === 0)
-          const weeklyKey = `weekly_sunday_${settings.tomorrowDigestTime}`;
-          if (
-            myt.weekdayIndex === 0 &&
-            myt.totalMinutes >= tmMins &&
-            myt.totalMinutes <= tmMins + 90 &&
-            !hasDigestBeenSent(userId, myt.dateStr, weeklyKey)
-          ) {
-            markDigestSent(userId, myt.dateStr, weeklyKey);
-            const weeklyReport = formatWeeklySummaryMessage(userId, nowMs);
-            if (weeklyReport.taskCount > 0) {
-              for (const targetLink of userLinks) {
-                await sendTelegramHtmlMessage(
-                  targetLink.chatId,
-                  weeklyReport.htmlText,
-                  weeklyReport.inlineKeyboard,
-                  deliveryToken
-                );
-              }
-              recordTelegramActivity({
-                userId,
-                chatId: primaryLink.chatId,
-                question: `[📊 周日晚间总结 & 下周日程预览] ${myt.dateStr}`,
-                answerPreview: weeklyReport.plainText.slice(0, 200),
-                citationCount: weeklyReport.taskCount,
-                isSimulated: false,
-              });
-            }
-          }
-        }
       }
 
       // ======================================================================
       // 6. Work Project To-Do Scheduler (Bot #3: 08:00 AM Digest + Timed Alarms)
       // ======================================================================
-      const projectDeliveryToken = getActiveProjectDeliveryToken();
       if (projectDeliveryToken) {
         const allProjectTasks = getUserProjectTasks(userId).filter(
           (t) => t.status === 'pending'
@@ -2265,49 +2349,58 @@ export async function runReminderSchedulerTick(): Promise<void> {
           }
         }
 
-        // 6d. Daily 08:00 AM (MYT UTC+8) All-Projects Pending To-Do Digest (1 message per project)
-        const projectMorningSlot = 'project_morning_08:00';
-        const eightAmMinutes = 8 * 60; // 480
-        if (
-          myt.totalMinutes >= eightAmMinutes &&
-          myt.totalMinutes <= eightAmMinutes + 90 &&
-          !hasDigestBeenSent(userId, myt.dateStr, projectMorningSlot)
-        ) {
-          markDigestSent(userId, myt.dateStr, projectMorningSlot);
-          if (refreshedProjTasks.length > 0) {
-            const multi = formatAllProjectsSeparateMessages(userId, true);
-            for (const targetLink of userLinks) {
-              await sendTelegramHtmlMessage(
-                targetLink.chatId,
-                multi.htmlText,
-                undefined,
-                projectDeliveryToken
-              );
-              if (multi.extraMessages && multi.extraMessages.length > 0) {
-                for (const extra of multi.extraMessages) {
+        // 6d. Daily Configured Time(s) (MYT UTC+8) All-Projects Pending To-Do Digest (Bot #3 — 1 message per project)
+        if (settings.projectDigestEnabled && settings.projectDigestTimes.length > 0) {
+          for (const slotTime of settings.projectDigestTimes) {
+            const pm = slotTime.match(/^(\d{2}):(\d{2})$/);
+            if (!pm) continue;
+            const slotMinutes = Number(pm[1]) * 60 + Number(pm[2]);
+            const projectSlotKey = `project_daily_${slotTime}`;
+            if (
+              myt.totalMinutes >= slotMinutes &&
+              myt.totalMinutes <= slotMinutes + 90 &&
+              !hasDigestBeenSent(userId, myt.dateStr, projectSlotKey)
+            ) {
+              markDigestSent(userId, myt.dateStr, projectSlotKey);
+              if (refreshedProjTasks.length > 0) {
+                const multi = formatAllProjectsSeparateMessages(userId, true, slotTime);
+                for (const targetLink of userLinks) {
                   await sendTelegramHtmlMessage(
                     targetLink.chatId,
-                    extra.htmlText,
+                    multi.htmlText,
                     undefined,
                     projectDeliveryToken
                   );
+                  if (multi.extraMessages && multi.extraMessages.length > 0) {
+                    for (const extra of multi.extraMessages) {
+                      await sendTelegramHtmlMessage(
+                        targetLink.chatId,
+                        extra.htmlText,
+                        undefined,
+                        projectDeliveryToken
+                      );
+                    }
+                  }
                 }
+                recordTelegramActivity({
+                  userId,
+                  chatId: primaryLink.chatId,
+                  question: `[🗂️ ${slotTime} 工作项目待办播报] ${myt.dateStr}`,
+                  answerPreview: `${refreshedProjTasks.length} pending project tasks across ${multi.projectCount} projects`,
+                  citationCount: refreshedProjTasks.length,
+                  isSimulated: false,
+                });
               }
             }
-            recordTelegramActivity({
-              userId,
-              chatId: primaryLink.chatId,
-              question: `[🗂️ 08:00 工作项目待办早报] ${myt.dateStr}`,
-              answerPreview: `${refreshedProjTasks.length} pending project tasks across ${multi.projectCount} projects`,
-              citationCount: refreshedProjTasks.length,
-              isSimulated: false,
-            });
           }
         }
       }
     } catch (err) {
       console.error('Reminder scheduler error for user', userId, err);
     }
+  }
+  } finally {
+    schedulerTickInFlight = false;
   }
 }
 
@@ -2391,7 +2484,8 @@ export function formatSingleProjectTasksMessage(
  */
 export function formatAllProjectsSeparateMessages(
   userId: string,
-  isMorningDigest = false
+  isMorningDigest = false,
+  slotTimeLabel?: string
 ): {
   plainText: string;
   htmlText: string;
@@ -2441,8 +2535,9 @@ export function formatAllProjectsSeparateMessages(
   }
 
   const totalPendingTasks = targetProjects.reduce((sum, p) => sum + p.pendingCount, 0);
+  const timeTag = slotTimeLabel || getUserReminderSettings(userId).projectDigestTimes[0] || myt.timeStr;
   const banner = isMorningDigest
-    ? `🌅 08:00 工作项目待办早报 (${myt.dateStr} ${myt.weekdayCn} · 共 ${targetProjects.length} 个项目 / ${totalPendingTasks} 项待办)`
+    ? `🗂️ ${timeTag} 工作项目待办定时播报 (${myt.dateStr} ${myt.weekdayCn} · 共 ${targetProjects.length} 个项目 / ${totalPendingTasks} 项待办)`
     : undefined;
 
   const messages: Array<{ plainText: string; htmlText: string }> = targetProjects.map(
@@ -2477,7 +2572,9 @@ export async function sendImmediateProjectDigestToTelegram(
   previewText: string;
   messages: string[];
 }> {
-  const multi = formatAllProjectsSeparateMessages(userId, true);
+  const settings = getUserReminderSettings(userId);
+  const slotTag = settings.projectDigestTimes[0] || '即时推送';
+  const multi = formatAllProjectsSeparateMessages(userId, true, slotTag);
   const messages = [
     multi.plainText,
     ...multi.extraMessages.map((m) => m.plainText),
@@ -2506,7 +2603,7 @@ export async function sendImmediateProjectDigestToTelegram(
     recordTelegramActivity({
       userId,
       chatId: links[0].chatId,
-      question: '[🗂️ 08:00 工作项目早报测试推送]',
+      question: `[🗂️ ${slotTag} 工作项目播报测试推送]`,
       answerPreview: `${multi.totalPendingTasks} tasks across ${multi.projectCount} projects`,
       citationCount: multi.totalPendingTasks,
       isSimulated: false,
@@ -3048,39 +3145,97 @@ async function handleScheduleConfigInTelegram(params: {
 
   if (isBareScheduleCmd) {
     const current = getUserReminderSettings(params.userId);
+    const bot2State = current.reminderDigestEnabled ? '✅ 已开启' : '⏸️ 已关闭';
+    const bot2Today =
+      current.todayDigestTimes.length > 0 ? current.todayDigestTimes.join(', ') : '未设置';
+    const bot2Tomorrow = current.tomorrowDigestTime || '已关闭';
+    const bot3State = current.projectDigestEnabled ? '✅ 已开启' : '⏸️ 已关闭';
+    const bot3Times =
+      current.projectDigestTimes.length > 0 ? current.projectDigestTimes.join(', ') : '未设置';
+
     const plainText = [
-      '⚙️ 当前每日定点提醒时间设置 (马来西亚时间 UTC+8):',
-      `• 今日待办定点提醒：每天 ${current.todayDigestTimes.join(', ')}`,
-      `• 明日待办晚间预告：每天 ${current.tomorrowDigestTime} (预告明天要做什么)`,
-      '• 特定时间提醒规则：提前5分钟提醒；若5分钟内未回应，每隔5分钟自动再提醒一次（重复3次后停止）。',
+      '⚙️ 各 Bot 每日定时播报设置 (马来西亚时间 UTC+8):',
+      `• 📚 Bot #1 (知识库): 无定时播报 (仅被动问答)`,
+      `• ⏰ Bot #2 (个人提醒) [${bot2State}]: 今日汇总 ${bot2Today} · 明日预告 ${bot2Tomorrow}`,
+      `• 🗂️ Bot #3 (项目待办) [${bot3State}]: 每日播报 ${bot3Times}`,
+      `• 🧠 Bot #4 (AI 参谋): 无定时播报 (仅按需对话)`,
       '',
-      '你可以直接在聊天里用自然语言修改，或用指令修改：',
-      '• “把今日待办改成早上8点半和中午12点半提醒”',
-      '• “把明日待办改成今晚10点提醒”',
-      '• /schedule today 08:30 12:30',
-      '• /schedule tomorrow 22:00',
+      '快捷修改指令：',
+      '• /schedule today 08:00 12:00 (改 Bot #2 今日汇总)',
+      '• /schedule tomorrow 22:00 (改 Bot #2 明日预告，或 off 关闭)',
+      '• /schedule project 09:00 18:00 (改 Bot #3 项目播报)',
+      '• /schedule bot2 off|on · /schedule bot3 off|on (独立开关)',
     ].join('\n');
 
     const htmlText = [
-      '<b>⚙️ 当前每日定点提醒时间设置 (MYT UTC+8)</b>',
-      `• <b>今日待办定点提醒：</b>每天 <code>${escapeHtml(current.todayDigestTimes.join(', '))}</code>`,
-      `• <b>明日待办晚间预告：</b>每天 <code>${escapeHtml(current.tomorrowDigestTime)}</code> <i>(提醒明天要做什么)</i>`,
-      `• <b>未回应自动追呼：</b>提醒后若 5 分钟没回应，每隔 5 分钟自动再提醒一次（重复 3 次后不再打扰）`,
+      '<b>⚙️ 各 Bot 每日定时播报设置 (MYT UTC+8)</b>',
+      `• <b>📚 Bot #1 (知识库)：</b><i>无定时播报（仅被动问答）</i>`,
+      `• <b>⏰ Bot #2 (个人提醒) [${bot2State}]：</b>今日 <code>${escapeHtml(bot2Today)}</code> · 明日预告 <code>${escapeHtml(bot2Tomorrow)}</code>`,
+      `• <b>🗂️ Bot #3 (项目待办) [${bot3State}]：</b>每日 <code>${escapeHtml(bot3Times)}</code>`,
+      `• <b>🧠 Bot #4 (AI 参谋)：</b><i>无定时播报（仅按需对话）</i>`,
       '',
-      '<b>如何直接修改：</b>',
-      '• 直接说：<code>把今日待办改成早上8点半和中午12点半提醒</code>',
-      '• 直接说：<code>把明日待办改成今晚10点提醒</code>',
-      '• 或指令：<code>/schedule today 08:30 12:30</code> · <code>/schedule tomorrow 22:00</code>',
+      '<b>快捷修改：</b>',
+      '• <code>/schedule today 08:00 12:00</code> · <code>/schedule tomorrow 22:00</code>',
+      '• <code>/schedule project 09:00</code> · <code>/schedule bot2 off|on</code> · <code>/schedule bot3 off|on</code>',
     ].join('\n');
 
     return { plainText, htmlText, citations: [] };
+  }
+
+  // Handle explicit per-bot toggle & project schedule commands before general NL schedule parser
+  const botToggleMatch = trimmed.match(/^\/schedule\s+(bot2|bot3|reminder|project)\s+(on|off|enable|disable)$/i);
+  if (botToggleMatch) {
+    const target = botToggleMatch[1].toLowerCase();
+    const enable = /^(on|enable)$/i.test(botToggleMatch[2]);
+    const isBot3 = target === 'bot3' || target === 'project';
+    const updated = updateUserReminderSettings(
+      params.userId,
+      isBot3 ? { projectDigestEnabled: enable } : { reminderDigestEnabled: enable }
+    );
+    const botLabel = isBot3 ? '🗂️ Bot #3 (工作项目待办)' : '⏰ Bot #2 (个人日程提醒)';
+    const msg = `${enable ? '✅ 已开启' : '⏸️ 已关闭'} ${botLabel} 的每日定时播报。${
+      isBot3
+        ? `当前播报时间：${updated.projectDigestTimes.join(', ') || '未设置'}`
+        : `当前时间：今日 ${updated.todayDigestTimes.join(', ') || '未设置'} · 明日预告 ${updated.tomorrowDigestTime || '已关闭'}`
+    }`;
+    return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
+  }
+
+  const projectSchedMatch = trimmed.match(/^\/schedule\s+project\b\s*(.*)$/i);
+  if (projectSchedMatch) {
+    const arg = (projectSchedMatch[1] || '').trim();
+    const times = Array.from(arg.matchAll(/\b(\d{1,2}):(\d{2})\b/g))
+      .map((m) => {
+        const hh = Number(m[1]);
+        const mm = Number(m[2]);
+        return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
+          ? `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
+          : null;
+      })
+      .filter((t): t is string => Boolean(t));
+    if (times.length === 0) {
+      const errMsg = '请提供有效的 24 小时制时间，例如：/schedule project 09:00 或 /schedule project 09:00 18:00';
+      return { plainText: errMsg, htmlText: escapeHtml(errMsg), citations: [] };
+    }
+    const updated = updateUserReminderSettings(params.userId, {
+      projectDigestEnabled: true,
+      projectDigestTimes: times,
+    });
+    const msg = `✅ 已更新 🗂️ Bot #3 (工作项目待办) 每日播报时间：每天 ${updated.projectDigestTimes.join(', ')} MYT`;
+    return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
+  }
+
+  if (/^\/schedule\s+tomorrow\s+(off|none|disable|关闭)$/i.test(trimmed)) {
+    updateUserReminderSettings(params.userId, { tomorrowDigestTime: '' });
+    const msg = '⏸️ 已关闭 ⏰ Bot #2 的每日明日预告推送。';
+    return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
   }
 
   const parsed = await parseScheduleConfigFromText(trimmed, params.forceConfig);
   if (!parsed.isScheduleUpdate) {
     if (params.forceConfig) {
       const msg =
-        '未能识别你要设置的时间。你可以说：“把今日待办改成早上8点半和12点半提醒” 或 “把明日待办改成晚上10点提醒”。';
+        '未能识别你要设置的时间。你可以说：“把今日待办改成早上8点半和12点半提醒”，或使用 /schedule project 09:00 /schedule bot3 off。';
       return { plainText: msg, htmlText: escapeHtml(msg), citations: [] };
     }
     return null;
@@ -3092,22 +3247,22 @@ async function handleScheduleConfigInTelegram(params: {
   });
 
   const plainText = [
-    '✅ 已更新你的每日定点提醒时间 (马来西亚时间 UTC+8):',
-    `• 今日待办提醒时间：每天 ${updated.todayDigestTimes.join(', ')} (第二次起只提醒未完成任务)`,
-    `• 明日待办预告时间：每天 ${updated.tomorrowDigestTime} (提醒明天要做什么)`,
+    '✅ 已更新 Bot #2 每日定点提醒时间 (马来西亚时间 UTC+8):',
+    `• 今日待办提醒时间：每天 ${updated.todayDigestTimes.join(', ') || '未设置'} (第二次起只提醒未完成任务)`,
+    `• 明日待办预告时间：${updated.tomorrowDigestTime ? `每天 ${updated.tomorrowDigestTime}` : '已关闭'} (提醒明天要做什么)`,
   ].join('\n');
 
   const htmlText = [
-    '<b>✅ 已更新每日定点提醒时间 (MYT UTC+8)</b>',
-    `• <b>今日待办提醒时间：</b>每天 <code>${escapeHtml(updated.todayDigestTimes.join(', '))}</code> <i>(后续时段自动过滤已完成任务)</i>`,
-    `• <b>明日待办预告时间：</b>每天 <code>${escapeHtml(updated.tomorrowDigestTime)}</code> <i>(提前预告明天要做什么)</i>`,
+    '<b>✅ 已更新 Bot #2 每日定点提醒时间 (MYT UTC+8)</b>',
+    `• <b>今日待办提醒时间：</b>每天 <code>${escapeHtml(updated.todayDigestTimes.join(', ') || '未设置')}</code> <i>(后续时段自动过滤已完成任务)</i>`,
+    `• <b>明日待办预告时间：</b><code>${escapeHtml(updated.tomorrowDigestTime ? `每天 ${updated.tomorrowDigestTime}` : '已关闭')}</code>`,
   ].join('\n');
 
   recordTelegramActivity({
     userId: params.userId,
     chatId: params.isSimulated ? 'sandbox' : params.chatId,
     question: `[⚙️ 修改提醒时间] ${trimmed}`,
-    answerPreview: `今日: ${updated.todayDigestTimes.join(', ')} | 明日预告: ${updated.tomorrowDigestTime}`,
+    answerPreview: `今日: ${updated.todayDigestTimes.join(', ')} | 明日预告: ${updated.tomorrowDigestTime || 'off'}`,
     citationCount: 0,
     isSimulated: params.isSimulated,
   });
@@ -3176,7 +3331,7 @@ export async function processTelegramMessage(params: {
         '• 完成待办：/done 1-1 或 /p1_done 1',
         '• 修改待办：/edit 1-2 后天下午3点 或 /edit 1-2 无截止',
         '• 删除待办：/delete 1-1 或 /p1_delete 1',
-        '• 每天早上 08:00 自动推送全部未完成项目待办；带具体时间的待办到点响铃并支持 5分钟x3 自动追呼。',
+        '• 每日项目待办定时播报可在网页 Settings 独立设定时间或开关（默认 09:00 MYT）；带具体时间的待办到点响铃并支持 5分钟x3 自动追呼。',
       ].join('\n');
 
       const htmlText = [
@@ -3191,7 +3346,7 @@ export async function processTelegramMessage(params: {
         '• <b>完成某条待办：</b><code>/done 1-1</code> 或 <code>/p1_done 1</code>',
         '• <b>修改某条待办：</b><code>/edit 1-2 明天15:00</code> 或 <code>/edit 1-2 无截止</code>',
         '• <b>删除某条待办：</b><code>/delete 1-1</code> 或 <code>/p1_delete 1</code>',
-        '• <b>每日 08:00 早报 &amp; 到点闹钟：</b>每天早上 8 点自动推送所有未完成 Project To-Do；设了具体时间的任务到点响闹钟并支持 5 分钟 x 3 次未回应追呼。',
+        '• <b>独立定时播报 &amp; 到点闹钟：</b>支持在网页端 Settings 或 <code>/schedule project 09:00</code> 自定义播报时间与开关；设了具体时间的任务到点响闹钟并支持 5 分钟 x 3 次未回应追呼。',
       ].join('\n');
 
       return { plainText: text, htmlText, citations: [] };
@@ -3311,6 +3466,60 @@ export async function processTelegramMessage(params: {
 
   const strippedPunct = trimmed.replace(/^[。，！？,.!?\s]+|[。，！？,.!?\s]+$/g, '');
 
+  // Shared explicit system commands (/status, /schedule) work across ALL 4 bots (including Bot #3 Project & Bot #4 Agent)
+  if (trimmed.toLowerCase() === '/status') {
+    const stats = getUserIndexStats(resolvedUserId);
+    const cols = getUserCollectionsSummary(resolvedUserId);
+    const tags = getUserTagsSummary(resolvedUserId);
+    const pendingReminders = getPendingRemindersForUser(resolvedUserId);
+    const remSettings = getUserReminderSettings(resolvedUserId);
+    const myt = getMalaysiaDateTime();
+    const dualLabel = isDualBotConfigured()
+      ? 'Multi-Bot Mode'
+      : 'Single Unified Bot Mode';
+    const bot2Summary = remSettings.reminderDigestEnabled
+      ? `ON (${remSettings.todayDigestTimes.join(', ') || 'none'} | tomorrow: ${remSettings.tomorrowDigestTime || 'off'})`
+      : 'OFF';
+    const bot3Summary = remSettings.projectDigestEnabled
+      ? `ON (${remSettings.projectDigestTimes.join(', ') || 'none'})`
+      : 'OFF';
+    const plainText = [
+      `KnowledgeBot Status (${dualLabel})`,
+      `• Malaysia Time: ${myt.isoDisplay}`,
+      `• Pending reminders: ${pendingReminders.length}`,
+      `• Unanswered auto-retry: Every 5 mins, up to 3 times`,
+      `• Bot #1 Knowledge / Bot #4 Agent: No scheduled broadcasts`,
+      `• Bot #2 Reminder schedule: ${bot2Summary} MYT`,
+      `• Bot #3 Project schedule: ${bot3Summary} MYT`,
+      `• Indexed notes: ${stats.noteCount} (${stats.chunkCount} passages)`,
+      `• Collections: ${cols.length} (${cols.map((c) => c.collection).join(', ')})`,
+      `• Tags: ${tags.length}`,
+    ].join('\n');
+    const htmlText = [
+      `<b>KnowledgeBot Status</b> <i>(${escapeHtml(dualLabel)})</i>`,
+      `• Malaysia Time: <code>${escapeHtml(myt.isoDisplay)}</code>`,
+      `• Pending reminders: <b>${pendingReminders.length}</b> <i>(5m x3 auto-retry active)</i>`,
+      `• Bot #1 Knowledge / Bot #4 Agent: <i>No scheduled broadcasts</i>`,
+      `• Bot #2 Reminder schedule: <code>${escapeHtml(bot2Summary)} MYT</code>`,
+      `• Bot #3 Project schedule: <code>${escapeHtml(bot3Summary)} MYT</code>`,
+      `• Indexed notes: <b>${stats.noteCount}</b> (${stats.chunkCount} passages)`,
+      `• Collections: <b>${cols.length}</b> (${escapeHtml(cols.map((c) => c.collection).join(', '))})`,
+      `• Active tags: <b>${tags.length}</b>`,
+    ].join('\n');
+    return { plainText, htmlText, citations: [] };
+  }
+
+  if (/^\/(schedule|digesttime|settime)\b/i.test(trimmed)) {
+    const res = await handleScheduleConfigInTelegram({
+      userId: resolvedUserId,
+      chatId,
+      rawText: trimmed,
+      forceConfig: true,
+      isSimulated,
+    });
+    if (res) return res;
+  }
+
   // Route Bot #4 (Free-Chat Conversational AI Agent with Consent Gate) BEFORE generic "/ok" acknowledgement
   // so replies like "好的", "确认", "同意", "ok" can approve pending DB writes!
   if (botRole === 'agent' || /^\/(agent|chat)\b/i.test(trimmed)) {
@@ -3373,40 +3582,6 @@ export async function processTelegramMessage(params: {
       strippedPunct,
       isSimulated,
     });
-  }
-
-  if (trimmed.toLowerCase() === '/status') {
-    const stats = getUserIndexStats(resolvedUserId);
-    const cols = getUserCollectionsSummary(resolvedUserId);
-    const tags = getUserTagsSummary(resolvedUserId);
-    const pendingReminders = getPendingRemindersForUser(resolvedUserId);
-    const remSettings = getUserReminderSettings(resolvedUserId);
-    const myt = getMalaysiaDateTime();
-    const dualLabel = isDualBotConfigured()
-      ? 'Dual-Bot Mode (Bot #1 Knowledge Base + Bot #2 Smart Reminders)'
-      : 'Single Unified Bot Mode';
-    const plainText = [
-      `KnowledgeBot Status (${dualLabel})`,
-      `• Malaysia Time: ${myt.isoDisplay}`,
-      `• Pending reminders: ${pendingReminders.length}`,
-      `• Unanswered auto-retry: Every 5 mins, up to 3 times`,
-      `• Today digest times: ${remSettings.todayDigestTimes.join(', ')} MYT`,
-      `• Tomorrow preview time: ${remSettings.tomorrowDigestTime} MYT`,
-      `• Indexed notes: ${stats.noteCount} (${stats.chunkCount} passages)`,
-      `• Collections: ${cols.length} (${cols.map((c) => c.collection).join(', ')})`,
-      `• Tags: ${tags.length}`,
-    ].join('\n');
-    const htmlText = [
-      `<b>KnowledgeBot Status</b> <i>(${escapeHtml(dualLabel)})</i>`,
-      `• Malaysia Time: <code>${escapeHtml(myt.isoDisplay)}</code>`,
-      `• Pending reminders: <b>${pendingReminders.length}</b> <i>(5m x3 auto-retry active)</i>`,
-      `• Today digest times: <code>${escapeHtml(remSettings.todayDigestTimes.join(', '))} MYT</code>`,
-      `• Tomorrow preview time: <code>${escapeHtml(remSettings.tomorrowDigestTime)} MYT</code>`,
-      `• Indexed notes: <b>${stats.noteCount}</b> (${stats.chunkCount} passages)`,
-      `• Collections: <b>${cols.length}</b> (${escapeHtml(cols.map((c) => c.collection).join(', '))})`,
-      `• Active tags: <b>${tags.length}</b>`,
-    ].join('\n');
-    return { plainText, htmlText, citations: [] };
   }
 
   // --- Quick Day Shortcuts: 1 / 今天, 2 / 明天, 3 / 后天, 0 / 7天 (7 separate messages) ---
@@ -3825,18 +4000,6 @@ export async function processTelegramMessage(params: {
       rawText: trimmed,
       isSimulated,
     });
-  }
-
-  // --- Explicit /schedule command ---
-  if (/^\/(schedule|digesttime|settime)\b/i.test(trimmed)) {
-    const res = await handleScheduleConfigInTelegram({
-      userId: resolvedUserId,
-      chatId,
-      rawText: trimmed,
-      forceConfig: true,
-      isSimulated,
-    });
-    if (res) return res;
   }
 
   // --- Explicit /remind command ---
@@ -4642,13 +4805,21 @@ async function processProjectBotMessage(params: {
     .filter(Boolean)
     .join(' · ');
 
+  const projDigestLabel = (() => {
+    const s = getUserReminderSettings(userId);
+    if (!s.projectDigestEnabled) return '定时汇总已关闭 (可随时发 /0 查看)';
+    return s.projectDigestTimes.length > 0
+      ? `每天 ${s.projectDigestTimes.join(', ')} 自动汇总推送`
+      : '可用 /0 随时查看全部项目';
+  })();
+
   plainLines.push(
     '',
-    `查看项目待办: ${projShortcuts || '/1'} · 查看全部项目: /0 · 每天早上 08:00 自动汇总推送`
+    `查看项目待办: ${projShortcuts || '/1'} · 查看全部项目: /0 · ${projDigestLabel}`
   );
   htmlLines.push(
     '',
-    `查看项目待办: <code>${escapeHtml(projShortcuts || '/1')}</code> · 全部项目: <code>/0</code> · <i>每天早上 08:00 自动汇总推送</i>`
+    `查看项目待办: <code>${escapeHtml(projShortcuts || '/1')}</code> · 全部项目: <code>/0</code> · <i>${escapeHtml(projDigestLabel)}</i>`
   );
 
   recordTelegramActivity({

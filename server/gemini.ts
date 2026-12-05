@@ -283,21 +283,23 @@ function convertGeminiSchemaToOpenAiParameters(schema: unknown): Record<string, 
 }
 
 async function callOpenAiCompatibleProvider(
-  params: GenerateContentParameters
+  params: GenerateContentParameters,
+  providerOverride?: 'deepseek' | 'openai_compatible' | 'local_llm'
 ): Promise<GenerateContentResponse> {
   const settings = getStoredSystemSettings();
+  const activeProvider = providerOverride || settings.aiProvider;
   let baseUrl = 'https://api.deepseek.com/v1';
   let model = 'deepseek-chat';
   let apiKey = '';
 
-  if (settings.aiProvider === 'deepseek') {
+  if (activeProvider === 'deepseek') {
     baseUrl = (settings.deepseekBaseUrl || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
     model = settings.deepseekModel || 'deepseek-chat';
     apiKey = (settings.deepseekApiKey || process.env.DEEPSEEK_API_KEY || '').trim();
     if (!apiKey) {
       throw new Error('DeepSeek API Key 尚未配置，请在 Settings 页面填写 DeepSeek API Key。');
     }
-  } else if (settings.aiProvider === 'local_llm') {
+  } else if (activeProvider === 'local_llm') {
     baseUrl = (settings.localLlmBaseUrl || 'http://127.0.0.1:11434/v1').replace(/\/+$/, '');
     model = settings.localLlmModel || 'qwen2.5:14b';
     apiKey = (settings.localLlmApiKey || 'ollama').trim();
@@ -392,7 +394,7 @@ async function callOpenAiCompatibleProvider(
       }
     }
     throw new Error(
-      `[${settings.aiProvider} API Error ${resp.status}]: ${errText.slice(0, 300)}`
+      `[${activeProvider} API Error ${resp.status}]: ${errText.slice(0, 300)}`
     );
   }
 
@@ -626,14 +628,17 @@ function getAiClient(): GoogleGenAI {
           const hasOpenai = Boolean(
             (currentSettings.openaiApiKey || process.env.OPENAI_API_KEY || '').trim()
           );
-          if (hasDeepseek || hasOpenai) {
+          const backupProviders: Array<'deepseek' | 'openai_compatible'> = [];
+          if (hasDeepseek) backupProviders.push('deepseek');
+          if (hasOpenai) backupProviders.push('openai_compatible');
+          for (const backup of backupProviders) {
             try {
               console.warn(
-                '[AI Router] All Gemini models returned 503/429; using configured OpenAI/DeepSeek backup provider.'
+                `[AI Router] All Gemini models returned 503/429; using configured ${backup} backup provider.`
               );
-              return await callOpenAiCompatibleProvider(params);
+              return await callOpenAiCompatibleProvider(params, backup);
             } catch {
-              // ignore backup failure and throw lastErr
+              // ignore backup failure and try next or throw lastErr
             }
           }
         }
@@ -1764,7 +1769,7 @@ function fallbackParseReminder(
   const cnTimeMatch = text.match(
     /(早上|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2})\s*(?:点|:|：)\s*(\d{1,2}|半)?\s*(?:分)?/
   );
-  const enTimeMatch = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  const enTimeMatch = text.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/i);
 
   // Also support compact 4-digit time like "1230吃饭" or "1430开会"
   const compactTimeMatch =
@@ -2073,7 +2078,7 @@ function fallbackParseReminderEdit(
     const cnTimeMatch = text.match(
       /(早上|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2})\s*(?:点|:|：)\s*(\d{1,2}|半)?\s*(?:分)?/
     );
-    const enTimeMatch = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+    const enTimeMatch = text.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/i);
     const compactTimeMatch =
       !cnTimeMatch && !enTimeMatch ? text.match(/\b([01]\d|2[0-3])([0-5]\d)\b/) : null;
 
@@ -2849,7 +2854,7 @@ function parseSingleProjectSegmentDeterministic(
   const cnTimeMatch = text.match(
     /(早上|上午|中午|下午|晚上|凌晨)?\s*(\d{1,2})\s*(?:点|:|：)\s*(\d{1,2}|半)?\s*(?:分)?/
   );
-  const enTimeMatch = text.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  const enTimeMatch = text.match(/\b(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)\b/i);
 
   if (cnTimeMatch) {
     const period = cnTimeMatch[1] || '';
@@ -3048,28 +3053,35 @@ Rules:
     const valid: ParsedProjectTaskItem[] = [];
     for (let i = 0; i < parsed.length; i++) {
       const item = parsed[i];
-      const fallbackItem = deterministic[i] || deterministic[0];
-      const projectName = (item.projectName || fallbackItem?.projectName || 'General')
+      const exactFallbackItem = deterministic[i];
+      const projectName = (
+        item.projectName ||
+        exactFallbackItem?.projectName ||
+        deterministic[0]?.projectName ||
+        'General'
+      )
         .trim()
         .slice(0, 60);
       const rawItemTitle = (item.title || '').trim();
       const cleanedItemTitle = cleanReminderTitle(
         extractNaturalDateFromText(rawItemTitle, nowMs).remainingText
       );
-      const title = (cleanedItemTitle || fallbackItem?.title || rawItemTitle).trim().slice(0, 240);
+      const title = (cleanedItemTitle || exactFallbackItem?.title || rawItemTitle)
+        .trim()
+        .slice(0, 240);
       if (!title) continue;
 
       const rawDate = (item.dueDate || '').trim();
       const rawTime = (item.dueTime || '').trim();
 
       let dueDate: string | null =
-        normalizeIsoDateCandidate(rawDate, nowMs) || fallbackItem?.dueDate || null;
+        normalizeIsoDateCandidate(rawDate, nowMs) || exactFallbackItem?.dueDate || null;
       let dueTime: string | null = /^\d{2}:\d{2}$/.test(rawTime)
         ? rawTime
-        : fallbackItem?.dueTime || null;
+        : exactFallbackItem?.dueTime || null;
 
       if (dueTime && !dueDate) {
-        dueDate = fallbackItem?.dueDate || mytNow.dateStr;
+        dueDate = exactFallbackItem?.dueDate || mytNow.dateStr;
       }
 
       valid.push({
